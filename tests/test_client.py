@@ -1,0 +1,390 @@
+"""Tests of :class:`dgeg_plants.DgegPlantsClient` against mocked answers."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+
+import pandas as pd
+import polars as pl
+import pytest
+import responses
+
+from dgeg_plants import (
+    PAGE_SIZE,
+    RATE_LIMIT,
+    BlockedError,
+    DgegPlantsClient,
+    DgegPlantsError,
+    DgegPlantsHTTPError,
+    QueryError,
+)
+from dgeg_plants import client as client_module
+from dgeg_plants.client import _centre, _days, _end_day, _names, _start_day
+from tests.conftest import (
+    CNG,
+    JAN_2024,
+    SOLAR,
+    WIND,
+    add_layer,
+    add_query,
+    query_answer,
+    sent,
+    square,
+    wind_fields,
+    wind_record,
+)
+
+
+def test_bounds():
+    """Bounds take years, days, periods and dates; ``end`` keeps a period whole."""
+    assert _start_day(None) is None
+    assert _end_day(None) is None
+    assert _start_day("2024-Q2") == dt.date(2024, 4, 1)
+    assert _start_day(2024) == dt.date(2024, 1, 1)
+    assert _start_day(dt.date(2024, 5, 6)) == dt.date(2024, 5, 6)
+    assert _start_day(dt.datetime(2024, 5, 6, 9, tzinfo=dt.UTC)) == dt.date(2024, 5, 6)
+    assert _end_day("2024-02") == dt.date(2024, 2, 29)
+    assert _end_day(2024) == dt.date(2024, 12, 31)
+    assert _end_day(dt.date(2024, 5, 6)) == dt.date(2024, 5, 6)
+    assert _end_day(dt.datetime(2024, 5, 6, 9, tzinfo=dt.UTC)) == dt.date(2024, 5, 6)
+
+
+def test_helpers():
+    """Field lists, stored days and outlines are read leniently."""
+    assert _names(None) is None
+    assert _names(" , ") is None
+    assert _names("distrito, concelho") == ["distrito", "concelho"]
+    assert _names(["distrito"]) == ["distrito"]
+    winter, summer = JAN_2024, JAN_2024 + 180 * 86_400_000 - 3_600_000
+    days = _days(pd.Series([winter, summer, None]))
+    assert days.dt.strftime("%Y-%m-%d").tolist()[:2] == ["2024-01-01", "2024-06-29"]
+    assert days.isna().tolist() == [False, False, True]
+    assert _centre({"x": -8.5, "y": 40.25}) == (40.25, -8.5)
+    assert _centre({"x": None, "y": 40}) == (None, None)
+    assert _centre(square(0)) == pytest.approx((40.0, -8.0))
+    assert _centre({"rings": []}) == (None, None)
+    assert _centre({"paths": [[[1, 2], [3, 4]]]}) == (3.0, 2.0)
+    assert _centre(None) == (None, None)
+
+
+def test_rate_limit():
+    """The client keeps to one request a second."""
+    assert RATE_LIMIT.requests_per_second == pytest.approx(1.0)
+    assert DgegPlantsClient.rate_limit is RATE_LIMIT
+
+
+def test_layers_listing():
+    """``layers`` lists the eight layers without a request."""
+    frame = DgegPlantsClient.layers()
+    assert frame.columns.tolist() == ["layer", "title", "path", "date_field"]
+    assert frame["layer"].tolist()[:2] == ["wind", "solar"]
+    assert len(frame) == 8
+
+
+@responses.activate
+def test_fields(client):
+    """Fields are described once per layer; the geometry is left out."""
+    add_layer()
+    frame = client.fields("wind")
+    client.fields("WIND")
+    assert frame["field"].tolist()[:3] == ["objectid", "processo", "nome"]
+    assert "shape" not in frame["field"].tolist()
+    assert frame.set_index("field").loc["data_exploracao", "type"] == "Date"
+    assert len(responses.calls) == 1
+    assert sent("0") == [{"f": "json"}]
+
+
+@responses.activate
+def test_count(client):
+    """``count`` sends the where clause and returns the number."""
+    add_query({"count": 42})
+    assert client.count("wind", {"distrito": "Viseu"}, start="2024", end="2024") == 42
+    assert sent() == [
+        {
+            "where": (
+                "distrito = 'Viseu' AND "
+                "data_exploracao >= TIMESTAMP '2023-12-31 12:00:00' AND "
+                "data_exploracao < TIMESTAMP '2024-12-31 12:00:00'"
+            ),
+            "returnCountOnly": "true",
+            "f": "json",
+        }
+    ]
+
+
+@responses.activate
+def test_count_without_number(client):
+    """An answer without a count is an error."""
+    add_query({"features": []})
+    with pytest.raises(DgegPlantsError, match="sent no count"):
+        client.count("wind")
+
+
+@responses.activate
+def test_records_typed(client):
+    """Records are typed by the field definitions; days are Lisbon days."""
+    add_layer()
+    add_query(query_answer([wind_record(1), wind_record(2), wind_record(3)]))
+    frame = client.records("wind")
+    assert frame.columns.tolist() == [
+        "objectid",
+        "processo",
+        "nome",
+        "subparque",
+        "proprietario",
+        "data_exploracao",
+        "potencia_instaladakva",
+        "distrito",
+    ]
+    assert frame["processo"].dtype == "Int64"
+    assert frame["potencia_instaladakva"].dtype == "float64"
+    assert frame["data_exploracao"].dt.strftime("%Y-%m-%d").tolist() == [
+        "2024-01-02",
+        "2024-01-03",
+        "2024-01-04",
+    ]
+    assert frame["nome"].iloc[0] == "Parque Inventado 1"
+    assert frame["subparque"].isna().tolist() == [True, True, False]
+    query = sent()[0]
+    assert query["where"] == "1=1"
+    assert query["outFields"] == "*"
+    assert query["returnGeometry"] == "false"
+    assert query["orderByFields"] == "objectid"
+    assert "outSR" not in query
+
+
+@responses.activate
+def test_records_missing_values(client):
+    """Nulls stay missing in every type."""
+    add_layer()
+    record = dict.fromkeys(wind_record(1)) | {"objectid": 1}
+    add_query(query_answer([record]))
+    frame = client.records("wind")
+    assert frame["processo"].isna().all()
+    assert frame["data_exploracao"].isna().all()
+    assert frame["nome"].isna().all()
+
+
+@responses.activate
+def test_records_positions(client):
+    """``positions`` asks for WGS 84 geometry and adds the centres."""
+    add_layer()
+    add_query(
+        query_answer([wind_record(1), wind_record(2)], geometries=[square(1), {"x": 1}])
+    )
+    frame = client.records("wind", positions=True)
+    assert frame["latitude"].iloc[0] == pytest.approx(40.1)
+    assert frame["longitude"].iloc[0] == pytest.approx(-8.1)
+    assert frame["latitude"].isna().tolist() == [False, True]
+    query = sent()[0]
+    assert query["returnGeometry"] == "true"
+    assert query["outSR"] == "4326"
+
+
+@responses.activate
+def test_records_pages(client, monkeypatch):
+    """Records are asked for page by page until a short page."""
+    monkeypatch.setattr(client_module, "PAGE_SIZE", 2)
+    add_layer()
+    add_query(query_answer([wind_record(1), wind_record(2)], exceeded=True))
+    add_query(query_answer([wind_record(3), wind_record(4)], exceeded=True))
+    add_query(query_answer([wind_record(5)]))
+    frame = client.records(
+        "wind", {"distrito": ["A", "B"]}, fields=["processo", "nome"]
+    )
+    assert frame["objectid"].tolist() == [1, 2, 3, 4, 5]
+    assert [q["resultOffset"] for q in sent()] == ["0", "2", "4"]
+    assert {q["resultRecordCount"] for q in sent()} == {"2"}
+    assert sent()[0]["outFields"] == "processo,nome"
+    assert sent()[0]["where"] == "distrito IN ('A', 'B')"
+
+
+@responses.activate
+def test_records_server_limit_below_page(client, monkeypatch):
+    """A short page flagged as exceeding the limit is not the last one."""
+    monkeypatch.setattr(client_module, "PAGE_SIZE", 3)
+    add_layer()
+    add_query(query_answer([wind_record(1)], exceeded=True))
+    add_query(query_answer([]))
+    assert len(client.records("wind")) == 1
+    assert len(sent()) == 2
+
+
+@responses.activate
+def test_records_too_many_pages(client, monkeypatch):
+    """A server that never stops paging is cut off."""
+    monkeypatch.setattr(client_module, "PAGE_SIZE", 1)
+    monkeypatch.setattr(client_module, "_MAX_PAGES", 2)
+    add_layer()
+    add_query(query_answer([wind_record(1)]))
+    with pytest.raises(DgegPlantsError, match="kept sending pages"):
+        client.records("wind")
+
+
+@responses.activate
+def test_records_empty_without_fields(client):
+    """An empty answer without field definitions takes the layer's."""
+    add_layer()
+    add_query({"features": []})
+    frame = client.records("wind", {"distrito": "Nenhum"})
+    assert frame.empty
+    assert frame["processo"].dtype == "Int64"
+
+
+@responses.activate
+def test_layer_without_object_id(client):
+    """A layer whose description names no object id is paged by ``objectid``."""
+    add_layer(CNG, fields=[])
+    add_query({"features": []}, url=CNG)
+    assert client.records("cng_stations", fields="nome").empty
+    assert sent()[0]["orderByFields"] == "objectid"
+
+
+@responses.activate
+def test_bounds_refused(client):
+    """Bad ranges and bounds on a layer without dates fail before a request."""
+    with pytest.raises(ValueError, match="is after end"):
+        client.records("wind", start="2025", end="2024")
+    with pytest.raises(ValueError, match="no licence dates"):
+        client.count("cng_stations", start="2024")
+    with pytest.raises(ValueError, match="layer must be one of"):
+        client.count("fuel")
+    assert not responses.calls
+
+
+@responses.activate
+def test_counts(client):
+    """``counts`` asks for grouped counts and types them."""
+    add_layer(SOLAR)
+    add_query(
+        {
+            "features": [
+                {"attributes": {"distrito": "Vila B", "records": 3}},
+                {"attributes": {"distrito": None, "records": 1}},
+                {"attributes": {"distrito": "Vila A", "records": 2}},
+            ]
+        },
+        url=SOLAR,
+    )
+    frame = client.counts("solar", "distrito", {"tipo_central": "CS"})
+    assert frame["distrito"].tolist() == ["Vila A", "Vila B", None]
+    assert frame["records"].tolist() == [2, 3, 1]
+    assert frame["records"].dtype == "Int64"
+    query = sent()[0]
+    assert query["groupByFieldsForStatistics"] == "distrito"
+    assert query["where"] == "tipo_central = 'CS'"
+    statistics = json.loads(query["outStatistics"])
+    assert statistics == [
+        {
+            "statisticType": "count",
+            "onStatisticField": "objectid",
+            "outStatisticFieldName": "records",
+        }
+    ]
+
+
+def test_counts_need_a_group(client):
+    """``counts`` needs a field to group by."""
+    with pytest.raises(ValueError, match="group by"):
+        client.counts("wind", " ")
+
+
+@responses.activate
+def test_query_error(client):
+    """ArcGIS's error object, sent with HTTP 200, becomes QueryError."""
+    add_query(
+        {
+            "error": {
+                "code": 400,
+                "message": "Unable to complete operation.",
+                "details": [],
+            }
+        }
+    )
+    with pytest.raises(QueryError) as info:
+        client.count("wind", where="nome = ")
+    assert info.value.code == 400
+
+
+@responses.activate
+def test_query_error_without_code(client):
+    """An error object without a numeric code still raises."""
+    add_query({"error": {"code": "x", "message": "Odd."}})
+    with pytest.raises(QueryError) as info:
+        client.count("wind")
+    assert info.value.code is None
+
+
+@responses.activate
+def test_not_json(client):
+    """A body that is not a JSON object is an error."""
+    add_query("not json")
+    add_query("[1, 2]")
+    with pytest.raises(DgegPlantsError, match="other than JSON"):
+        client.count("wind")
+    with pytest.raises(DgegPlantsError, match="unexpected shape"):
+        client.count("wind")
+
+
+@responses.activate
+def test_web_page_is_blocked(client):
+    """An HTML answer is a block or an outage."""
+    add_query("<html>Access denied</html>", status=403, content_type="text/html")
+    with pytest.raises(BlockedError, match="web page"):
+        client.count("wind")
+
+
+@responses.activate
+def test_error_status(client):
+    """A plain error status becomes DgegPlantsHTTPError."""
+    add_query('{"message": "Gone"}', status=404)
+    with pytest.raises(DgegPlantsHTTPError) as info:
+        client.count("wind")
+    assert info.value.status_code == 404
+    assert info.value.url == f"{WIND}/query"
+
+
+@responses.activate
+def test_retry_on_503(client, sleeps):
+    """A 503 is retried with a wait."""
+    add_query("busy", status=503, content_type="text/plain")
+    add_query({"count": 1})
+    assert client.count("wind") == 1
+    assert sleeps
+
+
+@responses.activate
+def test_as_polars(client):
+    """``as_polars`` returns a polars frame."""
+    add_layer()
+    add_query(query_answer([wind_record(1), wind_record(2)]))
+    frame = client.records("wind", as_polars=True)
+    assert isinstance(frame, pl.DataFrame)
+    assert frame.height == 2
+
+
+@responses.activate
+def test_to_file(client, tmp_path):
+    """``to_file`` writes the records and returns the count."""
+    add_layer()
+    add_query(query_answer([wind_record(1), wind_record(2)]))
+    path = tmp_path / "wind.csv"
+    assert client.to_file(path, "wind", {"distrito": "Viseu"}) == 2
+    assert pd.read_csv(path)["processo"].tolist() == [101, 102]
+
+
+@responses.activate
+def test_cache(tmp_path):
+    """With a cache folder, the same query is sent once."""
+    add_query({"count": 7})
+    for _ in range(2):
+        with DgegPlantsClient(cache_dir=tmp_path) as client:
+            assert client.count("wind") == 7
+    assert len(sent()) == 1
+
+
+def test_page_size():
+    """Pages stay within the smallest layer limit seen (2,000)."""
+    assert PAGE_SIZE <= 2_000
+    assert wind_fields()[0]["name"] == "objectid"

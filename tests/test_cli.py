@@ -1,0 +1,131 @@
+"""Tests of the ``dgeg-plants`` command line, driven through ``main(argv)``."""
+
+from __future__ import annotations
+
+import sys
+
+import pytest
+import responses
+
+from dgeg_plants import cli as cli_module
+from dgeg_plants.cli import _filters, main
+from tests.conftest import (
+    SOLAR,
+    add_layer,
+    add_query,
+    query_answer,
+    sent,
+    square,
+    wind_record,
+)
+
+
+def test_filters_parsing():
+    """--filters takes a dict or ``field=a|b;other=c`` text."""
+    assert _filters(None) is None
+    assert _filters("  ") is None
+    assert _filters({"distrito": "Viseu"}) == {"distrito": "Viseu"}
+    assert _filters("distrito=Viseu|Guarda; tipo_central=CS;") == {
+        "distrito": ["Viseu", "Guarda"],
+        "tipo_central": "CS",
+    }
+    with pytest.raises(ValueError, match="must look like"):
+        _filters("distrito")
+
+
+def test_layers():
+    """``layers`` prints the layer list without a request."""
+    out = main(["layers"])
+    assert out.startswith("layer,title,path,date_field\nwind,")
+
+
+@responses.activate
+def test_fields():
+    """``fields`` prints the field descriptions as CSV."""
+    add_layer()
+    out = main(["fields", "wind"])
+    assert out.startswith("field,type,label\nobjectid,OID,")
+
+
+@responses.activate
+def test_count():
+    """``count`` prints the number; bounds stay text."""
+    add_query({"count": 5})
+    assert main(["count", "wind", "--filters", "distrito=X", "--start", "2024"]) == 5
+    assert "TIMESTAMP '2023-12-31 12:00:00'" in sent()[0]["where"]
+
+
+@responses.activate
+def test_counts():
+    """``counts`` groups on the server."""
+    add_query(
+        {"features": [{"attributes": {"distrito": "X", "records": 4}}]}, url=SOLAR
+    )
+    add_layer(SOLAR)
+    out = main(["counts", "solar", "distrito"])
+    assert out == "distrito,records\nX,4\n"
+
+
+@responses.activate
+def test_records():
+    """``records`` prints the records as CSV, days without a time."""
+    add_layer()
+    add_query(query_answer([wind_record(1)], geometries=[square(1)]))
+    out = main(
+        ["records", "wind", "--positions", "--where", "potencia_instaladakva > 1"]
+    )
+    header, row = out.splitlines()
+    assert header.startswith("objectid,processo")
+    assert header.endswith(",longitude")
+    assert ",2024-01-02," in row
+    assert sent()[0]["where"] == "(potencia_instaladakva > 1)"
+    assert sent()[0]["returnGeometry"] == "true"
+
+
+@responses.activate
+def test_to_file(tmp_path):
+    """``to-file`` writes the file and reports the records."""
+    add_layer()
+    add_query(query_answer([wind_record(1), wind_record(2)]))
+    path = tmp_path / "wind.csv"
+    out = main(["to-file", str(path), "wind", "--end", "2024"])
+    assert out == f"Wrote 2 records to {path}"
+    assert path.read_text("utf-8").startswith("objectid,processo")
+
+
+@responses.activate
+def test_cache_flags(tmp_path):
+    """--cache-dir caches answers; --no-cache turns it off again."""
+    add_query({"count": 1})
+    main(["--cache-dir", str(tmp_path), "count", "wind"])
+    main(["--cache-dir", str(tmp_path), "count", "wind"])
+    assert len(sent()) == 1
+    main(["--cache-dir", str(tmp_path), "--no-cache", "count", "wind"])
+    assert len(sent()) == 2
+
+
+@responses.activate
+def test_query_error_exits_1(capsys):
+    """An expected error prints a message and exits 1."""
+    add_query({"error": {"code": 400, "message": "Unable to complete operation."}})
+    with pytest.raises(SystemExit) as info:
+        main(["count", "wind", "--where", "nome ="])
+    assert info.value.code == 1
+    assert "refused the query" in capsys.readouterr().err
+
+
+def test_bad_layer_exits_1(capsys):
+    """An unknown layer is refused."""
+    with pytest.raises(SystemExit) as info:
+        main(["count", "coal"])
+    assert info.value.code == 1
+    assert "layer must be one of" in capsys.readouterr().err
+
+
+@responses.activate
+def test_cli_entry_point(monkeypatch, capsys):
+    """The console script prints the output once and returns None."""
+    add_layer()
+    monkeypatch.setattr(sys, "argv", ["dgeg-plants", "fields", "wind"])
+    assert cli_module.cli() is None
+    assert capsys.readouterr().out.startswith("field,type")

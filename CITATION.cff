@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "dgeg-plants-client: A typed Python wrapper for DGEG's registries of power plants in Portugal"
+abstract: >-
+  A typed Python wrapper for the registries of power plants and other
+  energy installations published by Portugal's Direção-Geral de Energia e
+  Geologia on its ArcGIS map server: wind, solar, hydro, thermal and
+  cogeneration plants, collective self-consumption schemes, biogas
+  consumers and natural-gas filling stations. It counts records on the
+  server and fetches records as typed pandas or polars DataFrames.
+type: software
+authors:
+  - family-names: "Morão"
+    given-names: "Hugo"
+    email: "132693995+hmorao95@users.noreply.github.com"
+version: "0.1.0"
+date-released: "2026-12-19"
+license: MIT
+repository-code: "https://github.com/hmorao95/dgeg-plants-client"
+url: "https://github.com/hmorao95/dgeg-plants-client"
+keywords:
+  - energy
+  - power plants
+  - renewable energy
+  - portugal
+  - open data
