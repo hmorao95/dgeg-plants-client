@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-20
+
 ### Added
 
 - `DgegPlantsClient`, a client of the Direção-Geral de Energia e Geologia's
@@ -27,4 +29,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `dgeg-plants` command line (`layers`, `fields`, `count`, `counts`,
   `records`, `to-file`).
 
-[Unreleased]: https://github.com/hmorao95/dgeg-plants-client/commits/main
+[Unreleased]: https://github.com/hmorao95/dgeg-plants-client/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/hmorao95/dgeg-plants-client/releases/tag/v0.1.0
