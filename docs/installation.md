@@ -3,10 +3,13 @@
 Requires Python 3.12 or newer.
 
 ```bash
-uv add git+https://github.com/hmorao95/dgeg-plants-client
+uv add dgeg-plants-client
 # or
-pip install git+https://github.com/hmorao95/dgeg-plants-client
+pip install dgeg-plants-client
 ```
+
+The development version installs from GitHub:
+`pip install git+https://github.com/hmorao95/dgeg-plants-client`.
 
 To work on the package itself, clone it and let uv create the environment:
 
@@ -22,9 +25,9 @@ uv run dgeg-plants layers
 `as_polars=True` needs [polars](https://pola.rs/), an optional extra:
 
 ```bash
-uv add "dgeg-plants-client[polars] @ git+https://github.com/hmorao95/dgeg-plants-client"
+uv add "dgeg-plants-client[polars]"
 # or
-pip install "dgeg-plants-client[polars] @ git+https://github.com/hmorao95/dgeg-plants-client"
+pip install "dgeg-plants-client[polars]"
 ```
 
 `pyarrow` (Parquet export) is a regular dependency; Excel export uses

@@ -57,13 +57,16 @@ No API key required. The data are under CC BY 4.0: see
 ## Installation
 
 ```bash
-pip install git+https://github.com/hmorao95/dgeg-plants-client
+pip install dgeg-plants-client
 # or
-uv add git+https://github.com/hmorao95/dgeg-plants-client
+uv add dgeg-plants-client
 ```
 
+The development version installs from GitHub:
+`pip install git+https://github.com/hmorao95/dgeg-plants-client`.
+
 For polars output, add the `polars` extra
-(`pip install "dgeg-plants-client[polars] @ git+https://github.com/hmorao95/dgeg-plants-client"`).
+(`pip install "dgeg-plants-client[polars]"`).
 Python 3.12 or later.
 
 ## Usage
@@ -259,8 +262,8 @@ the retries and the cache.
 
 ## Documentation
 
-The full documentation (this guide and the API reference) is built with
-Sphinx from `docs/`:
+The full documentation (this guide and the API reference) is at
+<https://hmorao95.github.io/dgeg-plants-client/>. It is built with Sphinx from `docs/`:
 
 ```bash
 uv run --group docs sphinx-build docs docs/_build/html

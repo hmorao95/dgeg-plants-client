@@ -30,6 +30,7 @@ dependencies = [
 [project.urls]
 Homepage = "https://github.com/hmorao95/dgeg-plants-client"
 Repository = "https://github.com/hmorao95/dgeg-plants-client"
+Documentation = "https://hmorao95.github.io/dgeg-plants-client/"
 Changelog = "https://github.com/hmorao95/dgeg-plants-client/blob/main/CHANGELOG.md"
 Issues = "https://github.com/hmorao95/dgeg-plants-client/issues"
 "Data source" = "https://servergeo.dgeg.gov.pt/arcgis/rest/services/Visualizadores"
