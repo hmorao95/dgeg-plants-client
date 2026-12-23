@@ -309,7 +309,9 @@ class DgegPlantsClient(BaseClient):
             )
             raise BlockedError(msg)
         if resp.status_code >= 400:  # ruff: ignore[magic-value-comparison] - the first error status
-            text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", resp.text)).split())
+            # "<" is excluded inside a tag, so a run of them takes linear time.
+            plain = re.sub(r"<[^<>]+>", " ", resp.text)
+            text = " ".join(html.unescape(plain).split())
             raise DgegPlantsHTTPError(
                 resp.status_code, resp.url.split("?", 1)[0], text[:200]
             )

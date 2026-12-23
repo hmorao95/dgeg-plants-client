@@ -41,8 +41,7 @@ Layout:
   `tests/conftest.py` builds every answer from **made-up** data in ArcGIS's
   format (no recorded answers are stored). `test_live.py` is the one
   optional live smoke test (marker `live`, deselected by default).
-- `docs/`: the Sphinx site (built in CI, published to GitHub Pages once the
-  repository is public).
+- `docs/`: the Sphinx site (built in CI, published to GitHub Pages).
 - `examples/`: runnable examples (they call the live server).
 
 Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
@@ -98,7 +97,7 @@ uv run mypy                                             # strict
 uv run ty check
 uv run pytest                                           # also checks pyproject == CITATION == README
 uv run python -m wrapkit.layout check                   # the shared wrapper layout
-uv run --group docs sphinx-build -W --keep-going -b html docs docs/_build/html   # docs build, warnings are errors
+uv run --isolated --python 3.13 --group docs sphinx-build -W --keep-going -b html docs docs/_build/html   # docs build, warnings are errors
 uv lock --check
 ```
 
@@ -106,7 +105,9 @@ uv lock --check
 `[tool.coverage.report]`) and deselects the live test (`-m 'not live'` in
 `addopts`; run it with `uv run pytest -m live --no-cov`, four requests, a few
 seconds). The docs build runs in its own workflow
-(`.github/workflows/docs.yml`). `docs/usage.md` mirrors the README from
+(`.github/workflows/docs.yml`), on Python 3.13: the `docs` group needs it
+(`[tool.uv.dependency-groups]`), because Sphinx for 3.12 holds docutils at a
+version with known vulnerabilities. `docs/usage.md` mirrors the README from
 "Usage" to "Errors": keep them in step when a feature changes.
 
 `uvx pre-commit run --all-files` runs the hooks in `.pre-commit-config.yaml`
@@ -316,7 +317,9 @@ tests use made-up values only.
   4. `git tag -a vX.Y.Z` and `gh release create vX.Y.Z`.
 - Releases publish to PyPI as `dgeg-plants-client`: publishing a GitHub release runs
   `.github/workflows/publish.yml` (there is no manual trigger), which checks
-  that the tag, `pyproject`, `CITATION` and `__version__` agree, then runs
-  `uv build` and `uv publish` through PyPI Trusted Publishing (needs the
-  Trusted Publisher and the `pypi` environment, not set up yet). Actions are
-  pinned to commit SHAs; Dependabot keeps them current.
+  that the tag, `pyproject`, `CITATION` and `__version__` agree, then builds
+  with the locked `build` group. A second job, the only one that can get a
+  PyPI upload token, publishes the built files through Trusted Publishing
+  (needs the Trusted Publisher and the `pypi` environment). Never build or
+  run repository code in that job. Release tags (`v*`) cannot be moved or
+  deleted. Actions are pinned to commit SHAs; Dependabot keeps them current.

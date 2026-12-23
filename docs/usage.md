@@ -97,6 +97,10 @@ with DgegPlantsClient() as client:
 
 The format follows the extension: `.csv`, `.xlsx`, `.parquet` or `.json`.
 
+Text is written as the server sends it. A spreadsheet reads a CSV cell that
+starts with `=`, `+`, `-` or `@` as a formula, so a plant's name could run as one:
+to open the data in Excel, write `.xlsx`, where text stays text.
+
 ## Cache
 
 Answers can be kept on disk for six hours:
