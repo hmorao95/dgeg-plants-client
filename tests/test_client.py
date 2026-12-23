@@ -50,6 +50,20 @@ def test_bounds():
     assert _end_day(dt.datetime(2024, 5, 6, 9, tzinfo=dt.UTC)) == dt.date(2024, 5, 6)
 
 
+@pytest.mark.parametrize(
+    "end", ["2024-06-15", " 2024-06-15 ", "2024-06-15T18:30", dt.date(2024, 6, 15)]
+)
+@responses.activate
+def test_end_day_is_kept(client, end):
+    """A day given as ``end`` is the last one kept, as text, with a time or as a date."""
+    add_query({"count": 3})
+    assert client.count("wind", start="2024-06-15", end=end) == 3
+    assert sent()[0]["where"] == (
+        "data_exploracao >= TIMESTAMP '2024-06-14 12:00:00' "
+        "AND data_exploracao < TIMESTAMP '2024-06-15 12:00:00'"
+    )
+
+
 def test_helpers():
     """Field lists, stored days and outlines are read leniently."""
     assert _names(None) is None

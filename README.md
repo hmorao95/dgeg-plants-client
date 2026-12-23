@@ -112,11 +112,13 @@ those of `fields()` (`distrito`, `concelho`, `tipo_instalacao`,
 Text is compared on the server as written, case and accents included
 (`{"distrito": "Viseu"}`; `"VISEU"` finds nothing); use `where` with `LIKE`
 or `UPPER` for looser matches (`"UPPER(proprietario) LIKE '%ENERGIA%'"`).
+Give a number field a number (`{"processo": 1234}`): the server refuses quoted
+text there. The command line does it for you (`--filters "processo=1234"`).
 
-**`start` and `end`** take a day (`"2024-06-15"`, a `date`), a year
-(`2024`) or a period (`"2024"`, `"2024-Q2"`, `"2024-06"`); a period given as
-`end` is kept whole. They select on the operating licence's date
-(`data_exploracao`) and leave out records without one. Only the
+**`start` and `end`** take a day (`"2024-06-15"`, a `date`), a year (`2024`) or
+a period (`"2024"`, `"2024-Q2"`, `"2024-06"`); a day given as `end` is the last
+one kept, and a period is kept whole. They select on the operating licence's
+date (`data_exploracao`) and leave out records without one. Only the
 power-plant layers have it; the other three refuse bounds.
 
 ## Output
@@ -160,7 +162,8 @@ plants not yet in operation.
 `count` and `counts` send one request. `records` sends one per 2,000
 records (`PAGE_SIZE`): the wind layer is two requests. `fields`, and
 `records` and `counts` the first time a layer is used, send one more to
-read the layer's description, kept for the client's life.
+read the layer's description, kept for the client's life. On the command
+line, `count` also reads it when a `--filters` value is written as a number.
 
 ## Files
 

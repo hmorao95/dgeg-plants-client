@@ -30,6 +30,7 @@ Examples:
 from __future__ import annotations
 
 import io
+import re
 import sys
 from typing import TYPE_CHECKING, Any
 
@@ -54,6 +55,12 @@ _CLI_HANDLER_FLAG = "_dgeg_plants_cli_handler"
 # Boolean flags, pinned to ``True`` so a bare flag works in any position
 # (``dgeg-plants --no-cache fields wind``).
 _BOOL_FLAGS = ("no_cache", "positions")
+
+# The types (as ``fields`` names them) of the fields that hold numbers.
+_NUMERIC = ("OID", "Integer", "SmallInteger", "Double", "Single")
+
+# A number as typed in ``--filters``: ``4``, ``-4``, ``2.5``.
+_NUMBER = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?")
 
 
 def _filters(value: Any) -> dict[str, object] | None:
@@ -84,6 +91,50 @@ def _filters(value: Any) -> dict[str, object] | None:
         items = [v.strip() for v in values.split("|")]
         found[field.strip()] = items if len(items) > 1 else items[0]
     return found or None
+
+
+def _numbers(value: object) -> object:
+    """Read a filter's text as a number, where it is written as one.
+
+    Args:
+        value: A filter value, or a list of them.
+
+    Returns:
+        ``4`` for ``"4"`` and ``2.5`` for ``"2.5"``; any other value
+        unchanged. A list is read item by item.
+    """
+    if isinstance(value, list):
+        return [_numbers(v) for v in value]
+    if isinstance(value, str) and _NUMBER.fullmatch(value):
+        return float(value) if "." in value else int(value)
+    return value
+
+
+def _typed_filters(
+    client: DgegPlantsClient, layer: str, value: Any
+) -> dict[str, object] | None:
+    """Read the ``--filters`` flag, with numbers for the layer's number fields.
+
+    The server refuses a number field compared with quoted text
+    (``processo = '1234'``). The field's type decides, not the look of the value,
+    so a code made of digits in a text field stays text. The layer's
+    fields are only read (one request) when a value is written as a number.
+
+    Args:
+        client: The client that sends the query.
+        layer: The layer queried.
+        value: See :func:`_filters`.
+
+    Returns:
+        Field to a value or a list of values, or ``None``.
+    """
+    filters = _filters(value)
+    if filters is None or all(_numbers(v) == v for v in filters.values()):
+        return filters
+    fields = client.fields(layer)
+    # A field name in any case is the same field in SQL.
+    numeric = {str(f).lower() for f in fields["field"][fields["type"].isin(_NUMERIC)]}
+    return {k: _numbers(v) if k.lower() in numeric else v for k, v in filters.items()}
 
 
 class DgegPlantsCLI:
@@ -176,7 +227,7 @@ class DgegPlantsCLI:
         with self._client() as client:
             return client.count(
                 str(layer),
-                _filters(filters),
+                _typed_filters(client, str(layer), filters),
                 start=as_text(start),
                 end=as_text(end),
                 where=as_text(where),
@@ -208,7 +259,7 @@ class DgegPlantsCLI:
             frame = client.counts(
                 str(layer),
                 str(by),
-                _filters(filters),
+                _typed_filters(client, str(layer), filters),
                 start=as_text(start),
                 end=as_text(end),
                 where=as_text(where),
@@ -242,7 +293,7 @@ class DgegPlantsCLI:
         with self._client() as client:
             frame = client.records(
                 str(layer),
-                _filters(filters),
+                _typed_filters(client, str(layer), filters),
                 start=as_text(start),
                 end=as_text(end),
                 where=as_text(where),
@@ -284,7 +335,7 @@ class DgegPlantsCLI:
             rows = client.to_file(
                 output,
                 str(layer),
-                _filters(filters),
+                _typed_filters(client, str(layer), filters),
                 start=as_text(start),
                 end=as_text(end),
                 where=as_text(where),

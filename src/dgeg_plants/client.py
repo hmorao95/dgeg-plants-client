@@ -99,7 +99,7 @@ def _start_day(value: dt.date | str | int | None) -> dt.date | None:
 
 
 def _end_day(value: dt.date | str | int | None) -> dt.date | None:
-    """Read an ``end`` bound; a period is kept whole.
+    """Read an ``end`` bound; a day is kept, and a period is kept whole.
 
     Args:
         value: A ``date``, a year, text (``2024-06`` ends on 30 June) or
@@ -117,7 +117,12 @@ def _end_day(value: dt.date | str | int | None) -> dt.date | None:
         return value.date()
     if isinstance(value, dt.date):
         return value
-    return (period_end(str(value)) - pd.Timedelta(days=1)).date()
+    stop = period_end(str(value))
+    # period_end gives the instant after a year, quarter or month, but returns a
+    # day (or a day with a time) as it is: that day is itself the last one kept.
+    if stop == period_start(str(value)):
+        return stop.date()
+    return (stop - pd.Timedelta(days=1)).date()
 
 
 def _names(value: str | Sequence[str] | None) -> list[str] | None:
@@ -527,7 +532,8 @@ class DgegPlantsClient(BaseClient):
                 ``2024-06-15`` or a ``date``), on the operating licence's
                 date (``data_exploracao``); records without one are left
                 out. Power-plant layers only.
-            end: The last day kept; a period is kept whole.
+            end: The last day kept (``2024-06-15`` keeps 15 June, whatever
+                its time); a period is kept whole.
             where: A further condition in ArcGIS SQL, added with ``AND``
                 (``"potencia_ligacaokva >= 50000"``, ``"concelho LIKE
                 '%Viseu%'"``).
