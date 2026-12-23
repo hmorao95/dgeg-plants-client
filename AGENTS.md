@@ -216,9 +216,11 @@ of the plant layers, geometry in WGS 84, the dados.gov.pt records).
   caller's session (`force_user_agent`). Do not name a method `_url`:
   `BaseClient` has one.
 - **Queries**: filters become `field = 'value'` or `field IN (...)` through
-  `sql_text`, which doubles quotes; filter keys must be plain names. `where`
-  is the caller's own SQL, added in parentheses. Records are paged by
-  `PAGE_SIZE` in object-id order until a short page without
+  `sql_text`, which doubles quotes; filter keys must be plain names. `where` is
+  the caller's own SQL, added in parentheses. The command line's `--filters`
+  values are text: `_typed_filters` turns those of the layer's number fields
+  into numbers, by the field's type, never by the value alone. Records are
+  paged by `PAGE_SIZE` in object-id order until a short page without
   `exceededTransferLimit`.
 - **Types**: `_typed` types each column by the answer's field definitions
   (integers `Int64`, decimals `float64`, dates as days, text trimmed and
@@ -227,7 +229,8 @@ of the plant layers, geometry in WGS 84, the dados.gov.pt records).
   field names, order and codes; do not translate or decode them, and do
   not collapse rows.
 - **Bounds**: `start` and `end` take days, years or periods (wrapkit's
-  `period_start` and `period_end`) and select on `Layer.date_field`.
+  `period_start` and `period_end`; `period_end` returns a day as it is, so
+  `_end_day` keeps that day) and select on `Layer.date_field`.
 - **Cache**: off by default (`cache_dir=None`). A caller opts in with a folder
   or wrapkit's `DEFAULT_CACHE_DIR` (`~/.cache/dgeg_plants`); six-hour TTL. Keep
   the default off.
