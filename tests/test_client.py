@@ -346,6 +346,23 @@ def test_error_status(client):
 
 
 @responses.activate
+def test_error_text(client):
+    """Tags are taken out of an error text, in linear time.
+
+    A pattern that rescans the text from every "<" would take over a minute.
+    """
+    add_query("<b>Gone</b> &amp; away", status=404, content_type="text/plain")
+    with pytest.raises(DgegPlantsHTTPError) as info:
+        client.count("wind")
+    assert info.value.detail == "Gone & away"
+    responses.reset()
+    add_query("<" * 500_000, status=404, content_type="text/plain")
+    with pytest.raises(DgegPlantsHTTPError) as info:
+        client.count("wind")
+    assert info.value.detail == "<" * 200
+
+
+@responses.activate
 def test_retry_on_503(client, sleeps):
     """A 503 is retried with a wait."""
     add_query("busy", status=503, content_type="text/plain")

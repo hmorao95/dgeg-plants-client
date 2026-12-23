@@ -40,8 +40,10 @@ needed, for live use or for the test suite.
 
 ## Building these docs
 
+The docs build needs Python 3.13 or newer; uv fetches it if needed:
+
 ```bash
-uv run --group docs sphinx-build docs docs/_build/html
+uv run --isolated --python 3.13 --group docs sphinx-build docs docs/_build/html
 ```
 
 Then open `docs/_build/html/index.html`.

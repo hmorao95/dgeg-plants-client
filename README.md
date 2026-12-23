@@ -172,6 +172,10 @@ with DgegPlantsClient() as client:
 
 The format follows the extension: `.csv`, `.xlsx`, `.parquet` or `.json`.
 
+Text is written as the server sends it. A spreadsheet reads a CSV cell that
+starts with `=`, `+`, `-` or `@` as a formula, so a plant's name could run as one:
+to open the data in Excel, write `.xlsx`, where text stays text.
+
 ## Cache
 
 Answers can be kept on disk for six hours:
@@ -266,7 +270,7 @@ The full documentation (this guide and the API reference) is at
 <https://hmorao95.github.io/dgeg-plants-client/>. It is built with Sphinx from `docs/`:
 
 ```bash
-uv run --group docs sphinx-build docs docs/_build/html
+uv run --isolated --python 3.13 --group docs sphinx-build docs docs/_build/html
 ```
 
 ## Development
