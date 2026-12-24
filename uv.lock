@@ -512,7 +512,7 @@ requires-dist = [
     { name = "polars", marker = "extra == 'polars'", specifier = ">=1.0" },
     { name = "pyarrow", specifier = ">=15.0" },
     { name = "requests", specifier = ">=2.31.0" },
-    { name = "wrapkit", specifier = ">=0.10,<0.11" },
+    { name = "wrapkit", specifier = ">=0.11,<0.12" },
 ]
 provides-extras = ["polars"]
 
@@ -1791,7 +1791,7 @@ wheels = [
 
 [[package]]
 name = "wrapkit"
-version = "0.10.2"
+version = "0.11.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "colorlog" },
@@ -1802,7 +1802,7 @@ dependencies = [
     { name = "pyarrow" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0a/15/50857ffc6cf34420f21ef22b862603324274a26e1d6a9302dce8242ab9d7/wrapkit-0.10.2.tar.gz", hash = "sha256:a230caea7043b6e9b1dd3d090cba5003402893f91e15157926714efdb6c2eb1b", size = 485974, upload-time = "2026-12-19T19:17:40.553Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e1/fc/e1223de932c9df01371b311ac6f9100588fd55954ed70ac12bbac3397539/wrapkit-0.11.8.tar.gz", hash = "sha256:d22d4bf6100a3bae34378b5a1058ed5419364e8a11e2f366a567b2d30b5ba46a", size = 524523, upload-time = "2026-12-24T13:07:07.903Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/10/4b/543101aea09b47c7cccfedbe1669d2bd88c3d4169d25b0204e2f9cc71c35/wrapkit-0.10.2-py3-none-any.whl", hash = "sha256:deb615f76b4ddce419e77a2b08d3189f32675979fc4f1e5e8e9fc70a81f2c918", size = 212037, upload-time = "2026-12-19T19:17:39.383Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/62/04184573deffcbc720538273c789cc93228f962a6f426a5af61e5edc62dc/wrapkit-0.11.8-py3-none-any.whl", hash = "sha256:c77d500dc45ed6a30dcd8966eaa7b71cb48693c64ebd93fcc4113ecb45d21ec5", size = 232091, upload-time = "2026-12-24T13:07:06.932Z" },
 ]
