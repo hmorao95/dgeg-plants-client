@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Require wrapkit 0.11 (`wrapkit>=0.11,<0.12`).
+
 ### Fixed
 
 - `count`, `counts`, `records` and `to_file` with a full day as `end`
