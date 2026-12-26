@@ -31,7 +31,7 @@ from dgeg_plants.exceptions import (
 from dgeg_plants.layers import LAYERS, layer_of, where_clause
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
     from pathlib import Path
 
     import polars as pl
@@ -621,16 +621,19 @@ class DgegPlantsClient(BaseClient):
             ValueError: For a bad argument (an unknown layer, a bound that
                 cannot be read, ``start`` after ``end``, bounds on a layer
                 without dates, a filter that is not a field name).
-            DgegPlantsError: If the server sends more pages than any layer
-                holds.
-        """  # ruff: ignore[extraneous-docstring-exception] - ValueError comes from layer_of and the where builder
+            DgegPlantsError: If a page brings no new record though more were
+                due, or the server sends more pages than any layer holds.
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by layer_of, the where builder and _pages
         lay = layer_of(layer)
         first, last = _bounds(start, end)
         clause = where_clause(
             filters, date_field=lay.date_field, start=first, end=last, where=where
         )
         order = self._id_field(lay)
-        out_fields = ",".join(_names(fields) or ["*"])
+        chosen = _names(fields) or ["*"]
+        # The object id tells a page sent twice, so it is always asked for.
+        added = not {"*", order.lower()} & {f.lower() for f in chosen}
+        out_fields = ",".join([*chosen, order] if added else chosen)
         rows: list[dict[str, Any]] = []
         places: list[tuple[float | None, float | None]] = []
         definitions: list[dict[str, Any]] = []
@@ -643,30 +646,63 @@ class DgegPlantsClient(BaseClient):
         }
         if positions:
             params["outSR"] = _WGS84
-        for _page in range(_MAX_PAGES):
-            data = self._get(
-                f"{lay.path}/query",
-                {**params, "resultOffset": str(len(rows))},
-                f"{lay.name} records from {len(rows)}",
-            )
+        for data in self._pages(lay, params):
             definitions = data.get("fields") or definitions
             features = data.get("features") or []
             rows.extend(f.get("attributes") or {} for f in features)
             places.extend(_centre(f.get("geometry")) for f in features)
-            if not features or (
-                len(features) < PAGE_SIZE and not data.get("exceededTransferLimit")
-            ):
-                break
-        else:
-            msg = f"{_SOURCE} kept sending pages after {_MAX_PAGES}; stopped."
-            raise DgegPlantsError(msg)
         if not definitions and out_fields == "*":
             definitions = list(self._layer(lay).get("fields") or [])
+        if added:
+            definitions = [d for d in definitions if d.get("name") != order]
         frame = _typed(rows, definitions)
         if positions:
             frame["latitude"] = pd.Series([p[0] for p in places], dtype="float64")
             frame["longitude"] = pd.Series([p[1] for p in places], dtype="float64")
         return to_polars(frame, self.distribution) if as_polars else frame
+
+    def _pages(self, layer: Layer, params: dict[str, str]) -> Iterator[dict[str, Any]]:
+        """Read the records of a query page by page.
+
+        Args:
+            layer: The layer.
+            params: The query; ``orderByFields`` is the object id, which is
+                among the fields asked for.
+
+        Yields:
+            Each answer.
+
+        Raises:
+            DgegPlantsError: If a page brings no new record though more were
+                due, or the server sends more pages than any layer holds.
+        """
+        seen: set[object] = set()
+        read = 0
+        more = False
+        for _page in range(_MAX_PAGES):
+            data = self._get(
+                f"{layer.path}/query",
+                {**params, "resultOffset": str(read)},
+                f"{layer.name} records from {read}",
+            )
+            records = [f.get("attributes") or {} for f in data.get("features") or []]
+            new = {r.get(params["orderByFields"]) for r in records} - seen
+            # The server flags a page only if more records follow it.
+            due, more = more, bool(data.get("exceededTransferLimit"))
+            if not new and (records or due or more):
+                msg = (
+                    f"{_SOURCE} sent a page without a new record of {layer.name} "
+                    f"after {read}; stopped, as records could be missing. Try again "
+                    "later, and empty the cache folder first if you use one."
+                )
+                raise DgegPlantsError(msg)
+            seen |= new
+            read += len(records)
+            yield data
+            if len(records) < PAGE_SIZE and not more:
+                return
+        msg = f"{_SOURCE} kept sending pages after {_MAX_PAGES}; stopped."
+        raise DgegPlantsError(msg)
 
     def counts(
         self,

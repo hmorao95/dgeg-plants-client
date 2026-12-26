@@ -209,10 +209,10 @@ def test_records_pages(client, monkeypatch):
     frame = client.records(
         "wind", {"distrito": ["A", "B"]}, fields=["processo", "nome"]
     )
-    assert frame["objectid"].tolist() == [1, 2, 3, 4, 5]
+    assert frame["processo"].tolist() == [101, 102, 103, 104, 105]
     assert [q["resultOffset"] for q in sent()] == ["0", "2", "4"]
     assert {q["resultRecordCount"] for q in sent()} == {"2"}
-    assert sent()[0]["outFields"] == "processo,nome"
+    assert sent()[0]["outFields"] == "processo,nome,objectid"
     assert sent()[0]["where"] == "distrito IN ('A', 'B')"
 
 
@@ -222,9 +222,73 @@ def test_records_server_limit_below_page(client, monkeypatch):
     monkeypatch.setattr(client_module, "PAGE_SIZE", 3)
     add_layer()
     add_query(query_answer([wind_record(1)], exceeded=True))
+    add_query(query_answer([wind_record(2)]))
+    assert len(client.records("wind")) == 2
+    assert [q["resultOffset"] for q in sent()] == ["0", "1"]
+
+
+@responses.activate
+def test_records_last_page_full(client, monkeypatch):
+    """A full last page, which is not flagged, is followed by an empty one."""
+    monkeypatch.setattr(client_module, "PAGE_SIZE", 2)
+    add_layer()
+    add_query(query_answer([wind_record(1), wind_record(2)]))
     add_query(query_answer([]))
-    assert len(client.records("wind")) == 1
+    assert len(client.records("wind")) == 2
     assert len(sent()) == 2
+
+
+_READERS = {
+    "records": lambda c, folder: c.records("wind"),
+    "records of one field": lambda c, folder: c.records("wind", fields="nome"),
+    "records with positions": lambda c, folder: c.records("wind", positions=True),
+    "to_file": lambda c, folder: c.to_file(folder / "wind.csv", "wind"),
+}
+
+
+@pytest.mark.parametrize("flagged", [True, False])
+@pytest.mark.parametrize("page", ["repeated", "empty"])
+@pytest.mark.parametrize("reader", list(_READERS))
+@responses.activate
+def test_page_without_a_new_record(client, tmp_path, reader, page, flagged):
+    """A page that brings nothing new though more is due ends in an error, at once."""
+    first = [wind_record(1), wind_record(2)]
+    add_layer()
+    add_query(query_answer(first, exceeded=True))
+    # Every later request gets this answer.
+    add_query(query_answer(first if page == "repeated" else [], exceeded=flagged))
+    with pytest.raises(DgegPlantsError, match="without a new record of wind after 2"):
+        _READERS[reader](client, tmp_path)
+    assert len(sent()) == 2
+    assert not (tmp_path / "wind.csv").exists()
+
+
+@responses.activate
+def test_pages_with_equal_values_are_not_repeated_pages(client):
+    """Records are told apart by their object id, whatever the fields asked for."""
+    add_layer()
+    for number, exceeded in ((1, True), (2, True), (3, False)):
+        record = {"distrito": "Vila A", "objectid": number}
+        fields = _fields("distrito", "objectid")
+        add_query(query_answer([record], fields, exceeded=exceeded))
+    frame = client.records("wind", fields="distrito")
+    assert frame.to_dict("list") == {"distrito": ["Vila A"] * 3}
+
+
+@responses.activate
+def test_object_id_is_returned_only_when_asked_for(client):
+    """The object id added to the fields is left out; one asked for is kept."""
+    add_layer()
+    add_query(query_answer([wind_record(1)], _fields("objectid", "nome")))
+    assert client.records("wind", fields="nome").columns.tolist() == ["nome"]
+    for fields in ("OBJECTID,nome", "*", None):
+        assert "objectid" in client.records("wind", fields=fields)
+    assert [q["outFields"] for q in sent()] == [
+        "nome,objectid",
+        "OBJECTID,nome",
+        "*",
+        "*",
+    ]
 
 
 @responses.activate
@@ -234,6 +298,7 @@ def test_records_too_many_pages(client, monkeypatch):
     monkeypatch.setattr(client_module, "_MAX_PAGES", 2)
     add_layer()
     add_query(query_answer([wind_record(1)]))
+    add_query(query_answer([wind_record(2)], exceeded=True))
     with pytest.raises(DgegPlantsError, match="kept sending pages"):
         client.records("wind")
 
