@@ -31,7 +31,7 @@ from dgeg_plants.exceptions import (
 from dgeg_plants.layers import LAYERS, layer_of, where_clause
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
     from pathlib import Path
 
     import polars as pl
@@ -76,6 +76,53 @@ _WGS84 = "4326"
 _MAX_PAGES = 1_000
 
 
+# A day in numbers with its year last. pandas takes the month first where it can:
+# 01/11/2026, 1 November as days are written in Portugal, would be 11 January.
+_YEAR_LAST = re.compile(r"(\d{1,2})[-/. ]+(\d{1,2})[-/. ]+\d")
+
+# Text that pandas takes for one day though it is none: a quarter written first
+# (3Q2024) or with a T for "trimestre" (2024-T2, read as February), an unfinished
+# date (2024-) and two days (2024-06-15/2024-06-20).
+_NOT_A_DAY = re.compile(
+    r"\d?[QT]\d?\W?\d{4}|\d{4}\W?\d?T\d?$|\d{4}\W+$|"
+    r"\d{4}\D\d{1,2}\D\d{1,2}(?![\dTZ]|$|\s+\d{1,2}:)",
+    re.IGNORECASE,
+)
+
+
+def _days_of(value: object) -> tuple[dt.date, dt.date]:
+    """Read the first and the last day of a day or a period.
+
+    Args:
+        value: A year or text (``2024``, ``2024-Q2``, ``2024-06``,
+            ``2024-06-15``); a time of day is dropped.
+
+    Returns:
+        The two days, the same for a day.
+
+    Raises:
+        ValueError: If the text is not one day or period, or is a day that can
+            be read in two ways (``01/11/2026``; ``30/11/2026`` cannot).
+    """
+    text = str(value).strip()
+    parts = _YEAR_LAST.match(text)
+    numbers = {int(n) for n in parts.groups()} if parts else {0}
+    # Two different numbers up to 12 can each be the month.
+    clear = len(numbers) == 1 or max(numbers) > 12  # ruff: ignore[magic-value-comparison] - months
+    if clear and not _NOT_A_DAY.match(text):
+        # period_end gives the day after a year, quarter or month, but a day as it
+        # is. Only the days are compared: "today" gives two instants.
+        first, after = period_start(text).date(), period_end(text).date()
+        # A year that is not in the text is a guess (24-06-15, 12:30).
+        if f"{first.year:04d}" in text or text.lower() in {"now", "today"}:
+            return first, first if after == first else after - dt.timedelta(days=1)
+    msg = (
+        f"Cannot read {text!r} as one day or period in one way only: write a day "
+        "year first, as 2024-06-15, and a quarter as 2024-Q2."
+    )
+    raise ValueError(msg)
+
+
 def _start_day(value: dt.date | str | int | None) -> dt.date | None:
     """Read a ``start`` bound.
 
@@ -87,15 +134,16 @@ def _start_day(value: dt.date | str | int | None) -> dt.date | None:
         The first day kept, or ``None``.
 
     Raises:
-        ValueError: If the text is not a period or day.
-    """  # ruff: ignore[extraneous-docstring-exception] - raised by wrapkit's period_start
+        ValueError: If the text is not a period or day, or can be read in two
+            ways.
+    """  # ruff: ignore[extraneous-docstring-exception] - raised by _days_of
     if value is None:
         return None
     if isinstance(value, dt.datetime):
         return value.date()
     if isinstance(value, dt.date):
         return value
-    return period_start(str(value)).date()
+    return _days_of(value)[0]
 
 
 def _end_day(value: dt.date | str | int | None) -> dt.date | None:
@@ -109,20 +157,16 @@ def _end_day(value: dt.date | str | int | None) -> dt.date | None:
         The last day kept, or ``None``.
 
     Raises:
-        ValueError: If the text is not a period or day.
-    """  # ruff: ignore[extraneous-docstring-exception] - raised by wrapkit's period_end
+        ValueError: If the text is not a period or day, or can be read in two
+            ways.
+    """  # ruff: ignore[extraneous-docstring-exception] - raised by _days_of
     if value is None:
         return None
     if isinstance(value, dt.datetime):
         return value.date()
     if isinstance(value, dt.date):
         return value
-    stop = period_end(str(value))
-    # period_end gives the instant after a year, quarter or month, but returns a
-    # day (or a day with a time) as it is: that day is itself the last one kept.
-    if stop == period_start(str(value)):
-        return stop.date()
-    return (stop - pd.Timedelta(days=1)).date()
+    return _days_of(value)[1]
 
 
 def _names(value: str | Sequence[str] | None) -> list[str] | None:
@@ -141,6 +185,40 @@ def _names(value: str | Sequence[str] | None) -> list[str] | None:
     return names or None
 
 
+def _answer(resp: requests.Response, label: str) -> dict[str, Any]:
+    """Read an answer of the map server.
+
+    Args:
+        resp: The answer.
+        label: The request's name, for messages.
+
+    Returns:
+        The decoded JSON object.
+
+    Raises:
+        QueryError: If the server refused the query.
+        DgegPlantsError: If the answer is not a JSON object.
+    """
+    try:
+        data = json.loads(resp.content.decode("utf-8-sig"))
+    except ValueError:
+        msg = f"{_SOURCE} answered {label} with something other than JSON."
+        raise DgegPlantsError(msg) from None
+    if not isinstance(data, dict):
+        msg = f"{_SOURCE} answered {label} with JSON of an unexpected shape."
+        raise DgegPlantsError(msg)
+    error = data.get("error")
+    if isinstance(error, dict):
+        details = [str(d) for d in error.get("details") or []]
+        code = error.get("code")
+        raise QueryError(
+            code if isinstance(code, int) else None,
+            str(error.get("message", "")),
+            details,
+        )
+    return data
+
+
 def _days(column: pd.Series) -> pd.Series:
     """Read stored dates as days.
 
@@ -154,9 +232,10 @@ def _days(column: pd.Series) -> pd.Series:
     Returns:
         The days, as datetimes at midnight without a time zone.
     """
-    millis = pd.to_numeric(column, errors="coerce")
+    # Missing values stay out: pandas 2.2 fails on them in some runs.
+    millis = pd.to_numeric(column, errors="coerce").dropna()
     stamps = pd.to_datetime(millis, unit="ms") + pd.Timedelta(hours=12)
-    return stamps.dt.floor("D").astype("datetime64[ns]")
+    return stamps.dt.floor("D").astype("datetime64[ns]").reindex(column.index)
 
 
 def _centre(geometry: object) -> tuple[float | None, float | None]:
@@ -221,6 +300,46 @@ def _typed(
     return frame
 
 
+def _grouped(
+    rows: list[dict[str, Any]], fields: Sequence[dict[str, Any]], groups: list[str]
+) -> pd.DataFrame:
+    """Type the answer to a grouped count.
+
+    Args:
+        rows: The groups' ``attributes``: the group fields and ``records``.
+        fields: The field definitions of the answer (name and type).
+        groups: The group fields as asked for, in any case.
+
+    Returns:
+        One row per group, sorted; see :meth:`DgegPlantsClient.counts`.
+
+    Raises:
+        DgegPlantsError: If the answer lacks a field asked for.
+    """
+    names = rows[0] if rows else [*groups, "records"]
+    frame = _typed(rows, fields or [{"name": name} for name in names])
+    # The server answers with its own spelling (lower case) of a field.
+    own = {str(name).lower(): str(name) for name in frame.columns}
+    absent = [g for g in groups if g.lower() not in own]
+    if absent:
+        msg = f"{_SOURCE} sent counts without the field {', '.join(absent)}."
+        raise DgegPlantsError(msg)
+    by = list(dict.fromkeys(own[g.lower()] for g in groups))
+    for name in by:
+        if frame[name].dtype == object:
+            # Missing group values become None, not NaN, in text columns.
+            frame[name] = frame[name].where(frame[name].notna(), None)
+    counts = pd.to_numeric(frame["records"], errors="coerce").astype("Int64")
+    # Groups can be equal once their text is trimmed: add them up.
+    keys = [frame[name] for name in by]
+    frame["records"] = counts.groupby(keys, dropna=False).transform("sum")
+    return (
+        frame[[*by, "records"]]
+        .drop_duplicates(by)
+        .sort_values(by, kind="stable", ignore_index=True, na_position="last")
+    )
+
+
 def _bounds(
     start: dt.date | str | int | None, end: dt.date | str | int | None
 ) -> tuple[dt.date | None, dt.date | None]:
@@ -252,7 +371,7 @@ class DgegPlantsClient(BaseClient):
     :meth:`layers` and their fields with :meth:`fields`.
 
     The client keeps to :data:`RATE_LIMIT`, one request a second. Answers
-    can be cached on disk (off by default) for six hours.
+    can be cached on disk (off by default) for six hours; errors are not.
 
     Example:
         >>> from dgeg_plants import DgegPlantsClient
@@ -296,7 +415,9 @@ class DgegPlantsClient(BaseClient):
     # ------------------------------------------------------------------ #
     @override
     def _check(self, resp: requests.Response, label: str) -> None:
-        """Map a web page or an error status to the package's errors.
+        """Map a web page, an error status or an error object to the package's errors.
+
+        An answer refused here is not cached.
 
         Args:
             resp: The answer.
@@ -305,7 +426,9 @@ class DgegPlantsClient(BaseClient):
         Raises:
             BlockedError: For an HTML answer.
             DgegPlantsHTTPError: For a status of 400 or more.
-        """
+            QueryError: If the server refused the query (with HTTP 200).
+            DgegPlantsError: If the answer is not a JSON object.
+        """  # ruff: ignore[extraneous-docstring-exception] - the last two are raised by _answer
         if "html" in resp.headers.get("Content-Type", "").lower():
             msg = (
                 f"{_SOURCE} answered {label} with a web page (HTTP "
@@ -320,6 +443,7 @@ class DgegPlantsClient(BaseClient):
             raise DgegPlantsHTTPError(
                 resp.status_code, resp.url.split("?", 1)[0], text[:200]
             )
+        _answer(resp, label)
 
     def _get(self, path: str, params: dict[str, str], label: str) -> dict[str, Any]:
         """Send a GET through the throttle, the retries and the cache.
@@ -335,28 +459,17 @@ class DgegPlantsClient(BaseClient):
         Raises:
             QueryError: If the server refused the query.
             DgegPlantsError: If the answer is not a JSON object.
-        """
-        resp = self._send(
-            "GET", path, params={**params, "f": "json"}, label=label, cache=True
-        )
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by _answer
+        query = {**params, "f": "json"}
+        resp = self._send("GET", path, params=query, label=label, cache=True)
         try:
-            data = json.loads(resp.content.decode("utf-8-sig"))
-        except ValueError:
-            msg = f"{_SOURCE} answered {label} with something other than JSON."
-            raise DgegPlantsError(msg) from None
-        if not isinstance(data, dict):
-            msg = f"{_SOURCE} answered {label} with JSON of an unexpected shape."
-            raise DgegPlantsError(msg)
-        error = data.get("error")
-        if isinstance(error, dict):
-            details = [str(d) for d in error.get("details") or []]
-            code = error.get("code")
-            raise QueryError(
-                code if isinstance(code, int) else None,
-                str(error.get("message", "")),
-                details,
-            )
-        return data
+            return _answer(resp, label)
+        except DgegPlantsError:
+            # _check refuses such an answer as it arrives, so this one is an error
+            # that an earlier version stored in the cache.
+            self.logger.debug("Cached error for %s: asking again", label)
+        resp = self._send("GET", path, params=query, label=label, cache=False)
+        return _answer(resp, label)
 
     def _layer(self, layer: Layer) -> dict[str, Any]:
         """Read a layer's description once.
@@ -527,9 +640,12 @@ class DgegPlantsClient(BaseClient):
             filters: Field to a value or a list of values, compared on the
                 server as written (case included): ``{"distrito": "Viseu"}``,
                 ``{"subtipo_instalacao": ["Mini-hidrica", "Grande hidrica"]}``.
-                Field names are those of :meth:`fields`.
+                The list may be a column of a frame or an array; missing
+                values in it are left out, with a warning. Field names are
+                those of :meth:`fields`.
             start: The first day kept (``2020``, ``2024-Q2``, ``2024-06``,
-                ``2024-06-15`` or a ``date``), on the operating licence's
+                ``2024-06-15`` or a ``date``; ``01/11/2026``, which can be
+                read in two ways, is refused), on the operating licence's
                 date (``data_exploracao``); records without one are left
                 out. Power-plant layers only.
             end: The last day kept (``2024-06-15`` keeps 15 June, whatever
@@ -550,18 +666,25 @@ class DgegPlantsClient(BaseClient):
 
         Raises:
             ValueError: For a bad argument (an unknown layer, a bound that
-                cannot be read, ``start`` after ``end``, bounds on a layer
-                without dates, a filter that is not a field name).
-            DgegPlantsError: If the server sends more pages than any layer
-                holds.
-        """  # ruff: ignore[extraneous-docstring-exception] - ValueError comes from layer_of and the where builder
+                cannot be read or can be read in two ways, ``start`` after
+                ``end``, bounds on a layer without dates, a filter that is not
+                a field name, an empty list of values or fields).
+            DgegPlantsError: If a page brings no new record though more were
+                due, or the server sends more pages than any layer holds.
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by layer_of, the where builder and _pages
         lay = layer_of(layer)
+        chosen = ["*"] if fields is None else _names(fields)
+        if not chosen:
+            msg = "Give at least one field, or leave fields out for all of them."
+            raise ValueError(msg)
         first, last = _bounds(start, end)
         clause = where_clause(
             filters, date_field=lay.date_field, start=first, end=last, where=where
         )
         order = self._id_field(lay)
-        out_fields = ",".join(_names(fields) or ["*"])
+        # The object id tells a page sent twice, so it is always asked for.
+        added = not {"*", order.lower()} & {f.lower() for f in chosen}
+        out_fields = ",".join([*chosen, order] if added else chosen)
         rows: list[dict[str, Any]] = []
         places: list[tuple[float | None, float | None]] = []
         definitions: list[dict[str, Any]] = []
@@ -574,30 +697,63 @@ class DgegPlantsClient(BaseClient):
         }
         if positions:
             params["outSR"] = _WGS84
-        for _page in range(_MAX_PAGES):
-            data = self._get(
-                f"{lay.path}/query",
-                {**params, "resultOffset": str(len(rows))},
-                f"{lay.name} records from {len(rows)}",
-            )
+        for data in self._pages(lay, params):
             definitions = data.get("fields") or definitions
             features = data.get("features") or []
             rows.extend(f.get("attributes") or {} for f in features)
             places.extend(_centre(f.get("geometry")) for f in features)
-            if not features or (
-                len(features) < PAGE_SIZE and not data.get("exceededTransferLimit")
-            ):
-                break
-        else:
-            msg = f"{_SOURCE} kept sending pages after {_MAX_PAGES}; stopped."
-            raise DgegPlantsError(msg)
         if not definitions and out_fields == "*":
             definitions = list(self._layer(lay).get("fields") or [])
+        if added:
+            definitions = [d for d in definitions if d.get("name") != order]
         frame = _typed(rows, definitions)
         if positions:
             frame["latitude"] = pd.Series([p[0] for p in places], dtype="float64")
             frame["longitude"] = pd.Series([p[1] for p in places], dtype="float64")
         return to_polars(frame, self.distribution) if as_polars else frame
+
+    def _pages(self, layer: Layer, params: dict[str, str]) -> Iterator[dict[str, Any]]:
+        """Read the records of a query page by page.
+
+        Args:
+            layer: The layer.
+            params: The query; ``orderByFields`` is the object id, which is
+                among the fields asked for.
+
+        Yields:
+            Each answer.
+
+        Raises:
+            DgegPlantsError: If a page brings no new record though more were
+                due, or the server sends more pages than any layer holds.
+        """
+        seen: set[object] = set()
+        read = 0
+        more = False
+        for _page in range(_MAX_PAGES):
+            data = self._get(
+                f"{layer.path}/query",
+                {**params, "resultOffset": str(read)},
+                f"{layer.name} records from {read}",
+            )
+            records = [f.get("attributes") or {} for f in data.get("features") or []]
+            new = {r.get(params["orderByFields"]) for r in records} - seen
+            # The server flags a page only if more records follow it.
+            due, more = more, bool(data.get("exceededTransferLimit"))
+            if not new and (records or due or more):
+                msg = (
+                    f"{_SOURCE} sent a page without a new record of {layer.name} "
+                    f"after {read}; stopped, as records could be missing. Try again "
+                    "later, and empty the cache folder first if you use one."
+                )
+                raise DgegPlantsError(msg)
+            seen |= new
+            read += len(records)
+            yield data
+            if len(records) < PAGE_SIZE and not more:
+                return
+        msg = f"{_SOURCE} kept sending pages after {_MAX_PAGES}; stopped."
+        raise DgegPlantsError(msg)
 
     def counts(
         self,
@@ -618,18 +774,22 @@ class DgegPlantsClient(BaseClient):
             layer: A short name of :meth:`layers`.
             by: The field or fields to group by (``"distrito"``,
                 ``["tipo_instalacao", "subtipo_instalacao"]``,
-                ``"distrito,concelho"``).
+                ``"distrito,concelho"``), in upper or lower case.
             filters: See :meth:`records`.
             start: See :meth:`records`.
             end: See :meth:`records`.
             where: See :meth:`records`.
 
         Returns:
-            One row per group, sorted by the group fields: the group fields
-            and ``records`` (``Int64``).
+            One row per group, sorted by the group fields: the group fields,
+            under the server's names and typed as in :meth:`records`, and
+            ``records`` (``Int64``). Groups that differ only in outer spaces
+            are one group.
 
         Raises:
             ValueError: If no field is given to group by.
+            DgegPlantsError: If the answer lacks a field asked for, or the
+                server marks it as cut at its limit.
         """
         groups = _names(by)
         if not groups:
@@ -658,18 +818,15 @@ class DgegPlantsClient(BaseClient):
             },
             f"{lay.name} counts by {','.join(groups)}",
         )
+        if data.get("exceededTransferLimit"):
+            msg = (
+                f"{_SOURCE} sent only a part of the {lay.name} counts by "
+                f"{','.join(groups)}: there are more groups than it sends at once. "
+                "Group by fewer fields, or count the records in parts with filters."
+            )
+            raise DgegPlantsError(msg)
         rows = [f.get("attributes") or {} for f in data.get("features") or []]
-        frame = pd.DataFrame.from_records(rows, columns=[*groups, "records"])
-        frame["records"] = pd.to_numeric(frame["records"], errors="coerce").astype(
-            "Int64"
-        )
-        for name in groups:
-            # Missing group values become None, not NaN, in text columns.
-            column = frame[name].astype(object)
-            frame[name] = column.where(column.notna(), None)
-        return frame.sort_values(
-            groups, kind="stable", ignore_index=True, na_position="last"
-        )
+        return _grouped(rows, data.get("fields") or [], groups)
 
     # ------------------------------------------------------------------ #
     # Files

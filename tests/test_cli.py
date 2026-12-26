@@ -10,12 +10,15 @@ import responses
 from dgeg_plants import cli as cli_module
 from dgeg_plants.cli import _filters, main
 from tests.conftest import (
+    JAN_2024,
     SOLAR,
     add_layer,
     add_query,
+    grouped_answer,
     query_answer,
     sent,
     square,
+    wind_fields,
     wind_record,
 )
 
@@ -31,6 +34,20 @@ def test_filters_parsing():
     }
     with pytest.raises(ValueError, match="must look like"):
         _filters("distrito")
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        "distrito=Viseu;distrito=Guarda",
+        "distrito=Viseu; DISTRITO =Guarda",
+        "distrito=Viseu;distrito=Viseu",
+    ],
+)
+def test_field_given_twice(filters):
+    """A field given twice is refused: only its last value would be used."""
+    with pytest.raises(ValueError, match=r"twice.*=a\|b"):
+        _filters(filters)
 
 
 def test_layers():
@@ -90,7 +107,31 @@ def test_counts():
     )
     add_layer(SOLAR)
     out = main(["counts", "solar", "distrito"])
-    assert out == "distrito,records\nX,4\n"
+    assert out == "distrito,records\nX,4"
+
+
+@responses.activate
+def test_counts_in_capitals_by_date():
+    """Days are printed as days, also for a field name typed in capitals."""
+    add_layer()
+    fields = [f for f in wind_fields() if f["name"] == "data_exploracao"]
+    add_query(grouped_answer(fields, (JAN_2024, 19), (None, 458)))
+    out = main(["counts", "wind", "Data_Exploracao"])
+    assert out.splitlines() == ["data_exploracao,records", "2024-01-01,19", ",458"]
+
+
+@responses.activate
+def test_no_empty_line_after_the_csv(capsys):
+    """The printed CSV ends with one line end, so a redirected file has no empty row."""
+    add_layer()
+    add_query({"features": [{"attributes": {"distrito": "X", "records": 4}}]})
+    add_query(query_answer([wind_record(1)]))
+    commands = (["layers"], ["fields", "wind"], ["counts", "wind", "distrito"])
+    for command in (*commands, ["records", "wind"]):
+        main(command)
+        out = capsys.readouterr().out
+        assert out.endswith("\n")
+        assert not out.endswith("\n\n")
 
 
 @responses.activate
@@ -118,6 +159,60 @@ def test_to_file(tmp_path):
     out = main(["to-file", str(path), "wind", "--end", "2024"])
     assert out == f"Wrote 2 records to {path}"
     assert path.read_text("utf-8").startswith("objectid,processo")
+
+
+@responses.activate
+def test_unknown_option_writes_no_file(tmp_path, capsys):
+    """A misspelt option is refused before the records are fetched and written."""
+    path = str(tmp_path / "wind.csv")
+    for words in (
+        ["to-file", path, "wind", "--strat", "2024", "--log-level", "info"],
+        ["--strat=2024", "to_file", path, "wind"],
+        ["to-file", path, "wind", "-strat", "2024"],
+        ["to-file", path, "wind", "-x", "2024"],
+    ):
+        with pytest.raises(SystemExit, match=r"^Error: to-file has no option --?(s|x)"):
+            main(words)
+    assert not list(tmp_path.glob("*.csv"))
+    assert not responses.calls
+
+
+@pytest.mark.parametrize("words", [[], ["wind.csv"], ["wind.csv", "wind"]])
+@pytest.mark.parametrize("asked", ["--help", "-h"])
+@responses.activate
+def test_help_of_to_file_writes_no_file(tmp_path, monkeypatch, capsys, words, asked):
+    """``--help`` shows the command's help wherever it stands, and nothing is written."""
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as info:
+        main(["to-file", *words, asked])
+    assert info.value.code == 0
+    assert "-e, --end=END" in capsys.readouterr().err
+    assert not list(tmp_path.glob("*.csv"))
+    assert not responses.calls
+
+
+@pytest.mark.parametrize(
+    ("words", "where", "geometry"),
+    [
+        (["-e", "2023"], "data_exploracao < TIMESTAMP '2023-12-31 12:00:00'", "false"),
+        (
+            ["-s=2024", "-p"],
+            "data_exploracao >= TIMESTAMP '2023-12-31 12:00:00'",
+            "true",
+        ),
+        (["-w", "processo > 1", "--nopositions"], "(processo > 1)", "false"),
+        (["--no-cache", "--where", "a = -4"], "(a = -4)", "false"),
+        (["-r", "1", "--positions", "--", "--verbose"], "1=1", "true"),
+    ],
+)
+@responses.activate
+def test_short_options_of_to_file(tmp_path, words, where, geometry):
+    """The options that Fire's help lists, short forms included, are not refused."""
+    add_layer()
+    add_query(query_answer([wind_record(1)]))
+    main(["to-file", str(tmp_path / "wind.csv"), "wind", *words])
+    assert (sent()[0]["where"], sent()[0]["returnGeometry"]) == (where, geometry)
+    assert (tmp_path / "wind.csv").exists()
 
 
 @responses.activate

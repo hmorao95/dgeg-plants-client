@@ -29,6 +29,7 @@ Examples:
 
 from __future__ import annotations
 
+import inspect
 import io
 import re
 import sys
@@ -43,6 +44,7 @@ from dgeg_plants.client import DgegPlantsClient
 from dgeg_plants.exceptions import DgegPlantsError
 
 if TYPE_CHECKING:
+    import pandas as pd
     from wrapkit.cache import CacheDir
 
 # The package logger (the client logs to it); the CLI attaches its handlers here.
@@ -62,6 +64,9 @@ _NUMERIC = ("OID", "Integer", "SmallInteger", "Double", "Single")
 # A number as typed in ``--filters``: ``4``, ``-4``, ``2.5``.
 _NUMBER = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?")
 
+# What Fire takes for an option: ``--end``, ``-e``; not ``-4``.
+_OPTION = re.compile(r"--|-[A-Za-z]")
+
 
 def _filters(value: Any) -> dict[str, object] | None:
     """Read the ``--filters`` flag.
@@ -74,7 +79,7 @@ def _filters(value: Any) -> dict[str, object] | None:
         Field to a value or a list of values, or ``None``.
 
     Raises:
-        ValueError: For a part without ``=``.
+        ValueError: For a part without ``=``, or a field given twice.
     """
     if value is None:
         return None
@@ -88,8 +93,16 @@ def _filters(value: Any) -> dict[str, object] | None:
         if not sep or not field.strip():
             msg = f"--filters must look like field=a|b;other=c, got {part!r}."
             raise ValueError(msg)
+        name = field.strip()
+        # A field name in any case is the same field in SQL.
+        if name.lower() in {k.lower() for k in found}:
+            msg = (
+                f"--filters gives {name} twice: write all its values together, as "
+                f"{name}=a|b."
+            )
+            raise ValueError(msg)
         items = [v.strip() for v in values.split("|")]
-        found[field.strip()] = items if len(items) > 1 else items[0]
+        found[name] = items if len(items) > 1 else items[0]
     return found or None
 
 
@@ -135,6 +148,19 @@ def _typed_filters(
     # A field name in any case is the same field in SQL.
     numeric = {str(f).lower() for f in fields["field"][fields["type"].isin(_NUMERIC)]}
     return {k: _numbers(v) if k.lower() in numeric else v for k, v in filters.items()}
+
+
+def _csv(frame: pd.DataFrame) -> str:
+    """Write a frame as CSV text for stdout, days without a time.
+
+    Args:
+        frame: The frame.
+
+    Returns:
+        The text without its last line break, since Fire prints one.
+    """
+    text = frame.to_csv(index=False, lineterminator="\n", date_format="%Y-%m-%d")
+    return text.removesuffix("\n")
 
 
 class DgegPlantsCLI:
@@ -189,7 +215,7 @@ class DgegPlantsCLI:
         Returns:
             One CSV row per layer.
         """
-        return DgegPlantsClient.layers().to_csv(index=False, lineterminator="\n")
+        return _csv(DgegPlantsClient.layers())
 
     def fields(self, layer: str) -> str:
         """Describe a layer's fields, as CSV.
@@ -202,7 +228,7 @@ class DgegPlantsCLI:
         """
         with self._client() as client:
             frame = client.fields(str(layer))
-        return frame.to_csv(index=False, lineterminator="\n")
+        return _csv(frame)
 
     def count(
         self,
@@ -264,7 +290,7 @@ class DgegPlantsCLI:
                 end=as_text(end),
                 where=as_text(where),
             )
-        return frame.to_csv(index=False, lineterminator="\n")
+        return _csv(frame)
 
     def records(  # ruff: ignore[too-many-parameters, too-many-positional-parameters] - one flag per query option
         self,
@@ -300,7 +326,7 @@ class DgegPlantsCLI:
                 fields=as_text(fields),
                 positions=bool(positions),
             )
-        return frame.to_csv(index=False, lineterminator="\n", date_format="%Y-%m-%d")
+        return _csv(frame)
 
     def to_file(  # ruff: ignore[too-many-parameters, too-many-positional-parameters] - one flag per query option
         self,
@@ -366,6 +392,40 @@ set_parse_fns(
 )
 
 
+def _checked(args: list[str]) -> list[str]:
+    """Refuse an option that ``to-file`` does not have, before it writes.
+
+    Fire says so only after the command has run: by then ``--strat 2024`` would
+    have written the records of every year. The other commands are left to Fire.
+
+    Args:
+        args: The arguments, without the program name.
+
+    Returns:
+        The arguments; those that show the help of ``to-file`` if it is asked for
+        anywhere, since Fire would show it only after writing the file.
+
+    Raises:
+        SystemExit: If the option is unknown; Python prints the message to stderr
+            and exits with code 1.
+    """
+    own = args[: args.index("--")] if "--" in args else args
+    if not {"to-file", "to_file"} & set(own):
+        return args
+    if {"--help", "-h"} & set(own):
+        return ["to-file", "--help"]
+    commands = (DgegPlantsCLI, DgegPlantsCLI.to_file)
+    known = {name for c in commands for name in inspect.signature(c).parameters}
+    known.discard("self")
+    # Fire also takes a first letter (-e for --end) and --nopositions.
+    known |= {name[0] for name in known} | {f"no{name}" for name in _BOOL_FLAGS}
+    for option in (arg.partition("=")[0] for arg in own if _OPTION.match(arg)):
+        if option.lstrip("-").replace("-", "_") not in known:
+            msg = f"Error: to-file has no option {option}."
+            raise SystemExit(msg)
+    return args
+
+
 def main(argv: list[str] | None = None) -> Any:
     """Entry point for the ``dgeg-plants`` console script.
 
@@ -379,7 +439,8 @@ def main(argv: list[str] | None = None) -> Any:
     Raises:
         SystemExit: With code 1 after printing a concise message for an expected
             error (a server failure or refusal, network failure, invalid
-            arguments, an output path that cannot be written).
+            arguments, an output path that cannot be written) or for an option
+            that ``to-file`` does not have.
     """  # ruff: ignore[extraneous-docstring-exception] - raised by wrapkit's run
     return run(
         DgegPlantsCLI,
@@ -392,7 +453,7 @@ def main(argv: list[str] | None = None) -> Any:
             requests.RequestException,
             OSError,
         ),
-        argv=argv,
+        argv=_checked(list(sys.argv[1:] if argv is None else argv)),
         bool_flags=_BOOL_FLAGS,
     )
 

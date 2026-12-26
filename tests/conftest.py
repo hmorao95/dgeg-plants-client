@@ -114,6 +114,18 @@ def query_answer(
     return answer
 
 
+def grouped_answer(
+    fields: list[dict[str, Any]], *groups: tuple[Any, ...]
+) -> dict[str, Any]:
+    """Return the answer to a grouped count: per group, its values and its count."""
+    names = [*(str(f["name"]) for f in fields), "records"]
+    return {
+        "displayFieldName": "",
+        "fields": [*fields, {"name": "records", "type": "esriFieldTypeBigInteger"}],
+        "features": [{"attributes": dict(zip(names, g, strict=True))} for g in groups],
+    }
+
+
 def add(
     url: str, body: Any, *, status: int = 200, content_type: str = "application/json"
 ) -> None:
