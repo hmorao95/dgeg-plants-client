@@ -23,11 +23,13 @@ from dgeg_plants import client as client_module
 from dgeg_plants.client import _centre, _days, _end_day, _names, _start_day
 from tests.conftest import (
     CNG,
+    DAY,
     JAN_2024,
     SOLAR,
     WIND,
     add_layer,
     add_query,
+    grouped_answer,
     query_answer,
     sent,
     square,
@@ -296,6 +298,119 @@ def test_counts(client):
             "outStatisticFieldName": "records",
         }
     ]
+
+
+def _fields(*names: str) -> list[dict[str, str]]:
+    """Return the made-up wind definitions of some fields, in the order given."""
+    known = {f["name"]: f for f in wind_fields()}
+    return [known[n] for n in names]
+
+
+@responses.activate
+def test_counts_field_in_capitals(client):
+    """A field name in any case gives its values, under the server's own name."""
+    add_layer()
+    groups = [("Vila A", 7, 3), ("Vila B", 7, 1)]
+    add_query(grouped_answer(_fields("distrito", "processo"), *groups))
+    frame = client.counts("wind", ["Distrito", "PROCESSO"])
+    assert frame.columns.tolist() == ["distrito", "processo", "records"]
+    assert frame["distrito"].tolist() == ["Vila A", "Vila B"]
+    assert frame["processo"].tolist() == [7, 7]
+    assert sent()[0]["groupByFieldsForStatistics"] == "Distrito,PROCESSO"
+
+
+@responses.activate
+def test_counts_without_the_field_asked_for(client):
+    """An answer without the group's field is an error, not an empty column."""
+    add_layer()
+    add_query(grouped_answer(_fields("distrito"), ("Vila A", 3)))
+    with pytest.raises(DgegPlantsError, match="without the field nome"):
+        client.counts("wind", "nome")
+
+
+@responses.activate
+def test_counts_are_typed_as_records(client):
+    """Group fields have the types of ``records``: days, whole numbers, trimmed text."""
+    fields = ["data_exploracao", "processo", "potencia_instaladakva", "nome"]
+    summer = JAN_2024 + 180 * DAY
+    values = [
+        # Grouped, a summer day comes as 00:00; in a record it is 23:00 the day before.
+        (summer, 4, 2.5, "Parque A "),
+        (-3 * DAY, None, 1.0, "Parque B"),
+        (None, 6, None, ""),
+    ]
+    add_layer()
+    add_query(grouped_answer(_fields(*fields), *((*v, 1) for v in values)))
+    add_query(
+        query_answer(
+            [dict(zip(fields, v, strict=True)) for v in values], _fields(*fields)
+        )
+    )
+    counted = client.counts("wind", fields)
+    records = client.records("wind", fields=fields)
+    assert counted[fields].dtypes.to_dict() == records.dtypes.to_dict()
+    assert counted["records"].dtype == "Int64"
+    assert counted.to_csv(index=False).splitlines() == [
+        "data_exploracao,processo,potencia_instaladakva,nome,records",
+        "1969-12-29,,1.0,Parque B,1",
+        "2024-06-29,4,2.5,Parque A,1",
+        ",6,,,1",
+    ]
+
+
+@responses.activate
+def test_counts_keep_the_group_without_a_date(client):
+    """The records without a date stay one group, with a missing day."""
+    add_layer()
+    add_query(
+        grouped_answer(_fields("data_exploracao"), (JAN_2024, 19), (None, 458)),
+    )
+    frame = client.counts("wind", "data_exploracao")
+    assert frame["data_exploracao"].tolist()[0] == pd.Timestamp("2024-01-01")
+    assert frame["data_exploracao"].isna().tolist() == [False, True]
+    assert frame["records"].tolist() == [19, 458]
+
+
+@responses.activate
+def test_counts_add_up_groups_equal_after_trimming(client):
+    """Text that differs only in outer spaces is one group; so is missing text."""
+    add_layer()
+    groups = [("Vila A", 2), (None, 1), ("Vila A ", 3), ("Vila B", 1), (" ", 4)]
+    add_query(grouped_answer(_fields("distrito"), *groups))
+    frame = client.counts("wind", "distrito")
+    assert frame["distrito"].tolist() == ["Vila A", "Vila B", None]
+    assert frame["records"].tolist() == [5, 1, 5]
+
+
+@responses.activate
+def test_counts_without_groups(client):
+    """A selection without records gives an empty frame with the same columns."""
+    add_layer()
+    add_query(grouped_answer(_fields("data_exploracao")))
+    frame = client.counts("wind", "DATA_EXPLORACAO", {"distrito": "Nenhum"})
+    assert frame.empty
+    assert frame.columns.tolist() == ["data_exploracao", "records"]
+
+
+@responses.activate
+def test_missing_dates_are_not_converted(client, monkeypatch):
+    """Missing dates are kept from pandas' conversion, which fails on them in 2.2."""
+    convert = pd.to_datetime
+
+    def strict(values, **options):
+        assert values.notna().all()
+        return convert(values, **options)
+
+    monkeypatch.setattr(pd, "to_datetime", strict)
+    add_layer()
+    without = wind_record(1) | {"data_exploracao": None}
+    add_query(query_answer([without, wind_record(2)]))
+    add_query(query_answer([without]))
+    some = client.records("wind")["data_exploracao"]
+    none = client.records("wind")["data_exploracao"]
+    assert some.isna().tolist() == [True, False]
+    assert none.isna().tolist() == [True]
+    assert some.dtype == none.dtype == "datetime64[ns]"
 
 
 def test_counts_need_a_group(client):

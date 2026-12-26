@@ -154,9 +154,10 @@ def _days(column: pd.Series) -> pd.Series:
     Returns:
         The days, as datetimes at midnight without a time zone.
     """
-    millis = pd.to_numeric(column, errors="coerce")
+    # Missing values stay out: pandas 2.2 fails on them in some runs.
+    millis = pd.to_numeric(column, errors="coerce").dropna()
     stamps = pd.to_datetime(millis, unit="ms") + pd.Timedelta(hours=12)
-    return stamps.dt.floor("D").astype("datetime64[ns]")
+    return stamps.dt.floor("D").astype("datetime64[ns]").reindex(column.index)
 
 
 def _centre(geometry: object) -> tuple[float | None, float | None]:
@@ -219,6 +220,46 @@ def _typed(
             text = column.map(lambda v: v.strip() if isinstance(v, str) else v)
             frame[name] = text.map(lambda v: v or None).astype(object)
     return frame
+
+
+def _grouped(
+    rows: list[dict[str, Any]], fields: Sequence[dict[str, Any]], groups: list[str]
+) -> pd.DataFrame:
+    """Type the answer to a grouped count.
+
+    Args:
+        rows: The groups' ``attributes``: the group fields and ``records``.
+        fields: The field definitions of the answer (name and type).
+        groups: The group fields as asked for, in any case.
+
+    Returns:
+        One row per group, sorted; see :meth:`DgegPlantsClient.counts`.
+
+    Raises:
+        DgegPlantsError: If the answer lacks a field asked for.
+    """
+    names = rows[0] if rows else [*groups, "records"]
+    frame = _typed(rows, fields or [{"name": name} for name in names])
+    # The server answers with its own spelling (lower case) of a field.
+    own = {str(name).lower(): str(name) for name in frame.columns}
+    absent = [g for g in groups if g.lower() not in own]
+    if absent:
+        msg = f"{_SOURCE} sent counts without the field {', '.join(absent)}."
+        raise DgegPlantsError(msg)
+    by = [own[g.lower()] for g in groups]
+    for name in by:
+        if frame[name].dtype == object:
+            # Missing group values become None, not NaN, in text columns.
+            frame[name] = frame[name].where(frame[name].notna(), None)
+    counts = pd.to_numeric(frame["records"], errors="coerce").astype("Int64")
+    # Groups can be equal once their text is trimmed: add them up.
+    keys = [frame[name] for name in by]
+    frame["records"] = counts.groupby(keys, dropna=False).transform("sum")
+    return (
+        frame[[*by, "records"]]
+        .drop_duplicates(by)
+        .sort_values(by, kind="stable", ignore_index=True, na_position="last")
+    )
 
 
 def _bounds(
@@ -618,19 +659,22 @@ class DgegPlantsClient(BaseClient):
             layer: A short name of :meth:`layers`.
             by: The field or fields to group by (``"distrito"``,
                 ``["tipo_instalacao", "subtipo_instalacao"]``,
-                ``"distrito,concelho"``).
+                ``"distrito,concelho"``), in upper or lower case.
             filters: See :meth:`records`.
             start: See :meth:`records`.
             end: See :meth:`records`.
             where: See :meth:`records`.
 
         Returns:
-            One row per group, sorted by the group fields: the group fields
-            and ``records`` (``Int64``).
+            One row per group, sorted by the group fields: the group fields,
+            under the server's names and typed as in :meth:`records`, and
+            ``records`` (``Int64``). Groups that differ only in outer spaces
+            are one group.
 
         Raises:
             ValueError: If no field is given to group by.
-        """
+            DgegPlantsError: If the answer lacks a field asked for.
+        """  # ruff: ignore[extraneous-docstring-exception] - the last is raised by _grouped
         groups = _names(by)
         if not groups:
             msg = "Give at least one field to group by."
@@ -659,17 +703,7 @@ class DgegPlantsClient(BaseClient):
             f"{lay.name} counts by {','.join(groups)}",
         )
         rows = [f.get("attributes") or {} for f in data.get("features") or []]
-        frame = pd.DataFrame.from_records(rows, columns=[*groups, "records"])
-        frame["records"] = pd.to_numeric(frame["records"], errors="coerce").astype(
-            "Int64"
-        )
-        for name in groups:
-            # Missing group values become None, not NaN, in text columns.
-            column = frame[name].astype(object)
-            frame[name] = column.where(column.notna(), None)
-        return frame.sort_values(
-            groups, kind="stable", ignore_index=True, na_position="last"
-        )
+        return _grouped(rows, data.get("fields") or [], groups)
 
     # ------------------------------------------------------------------ #
     # Files

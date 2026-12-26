@@ -10,12 +10,15 @@ import responses
 from dgeg_plants import cli as cli_module
 from dgeg_plants.cli import _filters, main
 from tests.conftest import (
+    JAN_2024,
     SOLAR,
     add_layer,
     add_query,
+    grouped_answer,
     query_answer,
     sent,
     square,
+    wind_fields,
     wind_record,
 )
 
@@ -91,6 +94,16 @@ def test_counts():
     add_layer(SOLAR)
     out = main(["counts", "solar", "distrito"])
     assert out == "distrito,records\nX,4\n"
+
+
+@responses.activate
+def test_counts_in_capitals_by_date():
+    """Days are printed as days, also for a field name typed in capitals."""
+    add_layer()
+    fields = [f for f in wind_fields() if f["name"] == "data_exploracao"]
+    add_query(grouped_answer(fields, (JAN_2024, 19), (None, 458)))
+    out = main(["counts", "wind", "Data_Exploracao"])
+    assert out.splitlines() == ["data_exploracao,records", "2024-01-01,19", ",458"]
 
 
 @responses.activate
