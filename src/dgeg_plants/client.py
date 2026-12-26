@@ -666,17 +666,20 @@ class DgegPlantsClient(BaseClient):
             ValueError: For a bad argument (an unknown layer, a bound that
                 cannot be read or can be read in two ways, ``start`` after
                 ``end``, bounds on a layer without dates, a filter that is not
-                a field name, an empty list of values).
+                a field name, an empty list of values or fields).
             DgegPlantsError: If a page brings no new record though more were
                 due, or the server sends more pages than any layer holds.
         """  # ruff: ignore[extraneous-docstring-exception] - raised by layer_of, the where builder and _pages
         lay = layer_of(layer)
+        chosen = ["*"] if fields is None else _names(fields)
+        if not chosen:
+            msg = "Give at least one field, or leave fields out for all of them."
+            raise ValueError(msg)
         first, last = _bounds(start, end)
         clause = where_clause(
             filters, date_field=lay.date_field, start=first, end=last, where=where
         )
         order = self._id_field(lay)
-        chosen = _names(fields) or ["*"]
         # The object id tells a page sent twice, so it is always asked for.
         added = not {"*", order.lower()} & {f.lower() for f in chosen}
         out_fields = ",".join([*chosen, order] if added else chosen)

@@ -373,6 +373,15 @@ def test_records_too_many_pages(client, monkeypatch):
 
 
 @responses.activate
+def test_no_field_chosen(client):
+    """An empty choice of fields is refused; it does not mean every field."""
+    for fields in ([], "", " , ", pd.Series([], dtype=object)):
+        with pytest.raises(ValueError, match="at least one field"):
+            client.records("wind", fields=fields)
+    assert not responses.calls
+
+
+@responses.activate
 def test_records_empty_without_fields(client):
     """An empty answer without field definitions takes the layer's."""
     add_layer()
