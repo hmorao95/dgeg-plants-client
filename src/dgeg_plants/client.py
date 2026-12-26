@@ -324,7 +324,7 @@ def _grouped(
     if absent:
         msg = f"{_SOURCE} sent counts without the field {', '.join(absent)}."
         raise DgegPlantsError(msg)
-    by = [own[g.lower()] for g in groups]
+    by = list(dict.fromkeys(own[g.lower()] for g in groups))
     for name in by:
         if frame[name].dtype == object:
             # Missing group values become None, not NaN, in text columns.
@@ -788,8 +788,9 @@ class DgegPlantsClient(BaseClient):
 
         Raises:
             ValueError: If no field is given to group by.
-            DgegPlantsError: If the answer lacks a field asked for.
-        """  # ruff: ignore[extraneous-docstring-exception] - the last is raised by _grouped
+            DgegPlantsError: If the answer lacks a field asked for, or the
+                server marks it as cut at its limit.
+        """
         groups = _names(by)
         if not groups:
             msg = "Give at least one field to group by."
@@ -817,6 +818,13 @@ class DgegPlantsClient(BaseClient):
             },
             f"{lay.name} counts by {','.join(groups)}",
         )
+        if data.get("exceededTransferLimit"):
+            msg = (
+                f"{_SOURCE} sent only a part of the {lay.name} counts by "
+                f"{','.join(groups)}: there are more groups than it sends at once. "
+                "Group by fewer fields, or count the records in parts with filters."
+            )
+            raise DgegPlantsError(msg)
         rows = [f.get("attributes") or {} for f in data.get("features") or []]
         return _grouped(rows, data.get("fields") or [], groups)
 

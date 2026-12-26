@@ -472,6 +472,25 @@ def test_counts_without_the_field_asked_for(client):
 
 
 @responses.activate
+def test_counts_cut_at_the_limit(client):
+    """A grouped count that the server marks as cut is an error, not a short table."""
+    add_layer()
+    cut = grouped_answer(_fields("distrito"), ("Vila A", 3))
+    add_query(cut | {"exceededTransferLimit": True})
+    with pytest.raises(DgegPlantsError, match="only a part of the wind counts by"):
+        client.counts("wind", "distrito")
+
+
+@responses.activate
+def test_counts_by_a_field_given_twice(client):
+    """A field given twice, in whatever case, is one column."""
+    add_layer()
+    add_query(grouped_answer(_fields("distrito"), ("Vila A", 3)))
+    frame = client.counts("wind", "distrito,DISTRITO")
+    assert frame.to_dict("list") == {"distrito": ["Vila A"], "records": [3]}
+
+
+@responses.activate
 def test_counts_are_typed_as_records(client):
     """Group fields have the types of ``records``: days, whole numbers, trimmed text."""
     fields = ["data_exploracao", "processo", "potencia_instaladakva", "nome"]
