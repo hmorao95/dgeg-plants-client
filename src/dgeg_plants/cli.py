@@ -43,6 +43,7 @@ from dgeg_plants.client import DgegPlantsClient
 from dgeg_plants.exceptions import DgegPlantsError
 
 if TYPE_CHECKING:
+    import pandas as pd
     from wrapkit.cache import CacheDir
 
 # The package logger (the client logs to it); the CLI attaches its handlers here.
@@ -145,6 +146,19 @@ def _typed_filters(
     return {k: _numbers(v) if k.lower() in numeric else v for k, v in filters.items()}
 
 
+def _csv(frame: pd.DataFrame) -> str:
+    """Write a frame as CSV text for stdout, days without a time.
+
+    Args:
+        frame: The frame.
+
+    Returns:
+        The text without its last line break, since Fire prints one.
+    """
+    text = frame.to_csv(index=False, lineterminator="\n", date_format="%Y-%m-%d")
+    return text.removesuffix("\n")
+
+
 class DgegPlantsCLI:
     """Query DGEG's registries of power plants and energy installations."""
 
@@ -197,7 +211,7 @@ class DgegPlantsCLI:
         Returns:
             One CSV row per layer.
         """
-        return DgegPlantsClient.layers().to_csv(index=False, lineterminator="\n")
+        return _csv(DgegPlantsClient.layers())
 
     def fields(self, layer: str) -> str:
         """Describe a layer's fields, as CSV.
@@ -210,7 +224,7 @@ class DgegPlantsCLI:
         """
         with self._client() as client:
             frame = client.fields(str(layer))
-        return frame.to_csv(index=False, lineterminator="\n")
+        return _csv(frame)
 
     def count(
         self,
@@ -272,7 +286,7 @@ class DgegPlantsCLI:
                 end=as_text(end),
                 where=as_text(where),
             )
-        return frame.to_csv(index=False, lineterminator="\n")
+        return _csv(frame)
 
     def records(  # ruff: ignore[too-many-parameters, too-many-positional-parameters] - one flag per query option
         self,
@@ -308,7 +322,7 @@ class DgegPlantsCLI:
                 fields=as_text(fields),
                 positions=bool(positions),
             )
-        return frame.to_csv(index=False, lineterminator="\n", date_format="%Y-%m-%d")
+        return _csv(frame)
 
     def to_file(  # ruff: ignore[too-many-parameters, too-many-positional-parameters] - one flag per query option
         self,

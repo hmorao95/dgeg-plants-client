@@ -107,7 +107,7 @@ def test_counts():
     )
     add_layer(SOLAR)
     out = main(["counts", "solar", "distrito"])
-    assert out == "distrito,records\nX,4\n"
+    assert out == "distrito,records\nX,4"
 
 
 @responses.activate
@@ -118,6 +118,20 @@ def test_counts_in_capitals_by_date():
     add_query(grouped_answer(fields, (JAN_2024, 19), (None, 458)))
     out = main(["counts", "wind", "Data_Exploracao"])
     assert out.splitlines() == ["data_exploracao,records", "2024-01-01,19", ",458"]
+
+
+@responses.activate
+def test_no_empty_line_after_the_csv(capsys):
+    """The printed CSV ends with one line end, so a redirected file has no empty row."""
+    add_layer()
+    add_query({"features": [{"attributes": {"distrito": "X", "records": 4}}]})
+    add_query(query_answer([wind_record(1)]))
+    commands = (["layers"], ["fields", "wind"], ["counts", "wind", "distrito"])
+    for command in (*commands, ["records", "wind"]):
+        main(command)
+        out = capsys.readouterr().out
+        assert out.endswith("\n")
+        assert not out.endswith("\n\n")
 
 
 @responses.activate
