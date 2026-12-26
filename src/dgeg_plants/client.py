@@ -141,6 +141,40 @@ def _names(value: str | Sequence[str] | None) -> list[str] | None:
     return names or None
 
 
+def _answer(resp: requests.Response, label: str) -> dict[str, Any]:
+    """Read an answer of the map server.
+
+    Args:
+        resp: The answer.
+        label: The request's name, for messages.
+
+    Returns:
+        The decoded JSON object.
+
+    Raises:
+        QueryError: If the server refused the query.
+        DgegPlantsError: If the answer is not a JSON object.
+    """
+    try:
+        data = json.loads(resp.content.decode("utf-8-sig"))
+    except ValueError:
+        msg = f"{_SOURCE} answered {label} with something other than JSON."
+        raise DgegPlantsError(msg) from None
+    if not isinstance(data, dict):
+        msg = f"{_SOURCE} answered {label} with JSON of an unexpected shape."
+        raise DgegPlantsError(msg)
+    error = data.get("error")
+    if isinstance(error, dict):
+        details = [str(d) for d in error.get("details") or []]
+        code = error.get("code")
+        raise QueryError(
+            code if isinstance(code, int) else None,
+            str(error.get("message", "")),
+            details,
+        )
+    return data
+
+
 def _days(column: pd.Series) -> pd.Series:
     """Read stored dates as days.
 
@@ -337,7 +371,9 @@ class DgegPlantsClient(BaseClient):
     # ------------------------------------------------------------------ #
     @override
     def _check(self, resp: requests.Response, label: str) -> None:
-        """Map a web page or an error status to the package's errors.
+        """Map a web page, an error status or an error object to the package's errors.
+
+        An answer refused here is not cached.
 
         Args:
             resp: The answer.
@@ -346,7 +382,9 @@ class DgegPlantsClient(BaseClient):
         Raises:
             BlockedError: For an HTML answer.
             DgegPlantsHTTPError: For a status of 400 or more.
-        """
+            QueryError: If the server refused the query (with HTTP 200).
+            DgegPlantsError: If the answer is not a JSON object.
+        """  # ruff: ignore[extraneous-docstring-exception] - the last two are raised by _answer
         if "html" in resp.headers.get("Content-Type", "").lower():
             msg = (
                 f"{_SOURCE} answered {label} with a web page (HTTP "
@@ -361,6 +399,7 @@ class DgegPlantsClient(BaseClient):
             raise DgegPlantsHTTPError(
                 resp.status_code, resp.url.split("?", 1)[0], text[:200]
             )
+        _answer(resp, label)
 
     def _get(self, path: str, params: dict[str, str], label: str) -> dict[str, Any]:
         """Send a GET through the throttle, the retries and the cache.
@@ -376,28 +415,17 @@ class DgegPlantsClient(BaseClient):
         Raises:
             QueryError: If the server refused the query.
             DgegPlantsError: If the answer is not a JSON object.
-        """
-        resp = self._send(
-            "GET", path, params={**params, "f": "json"}, label=label, cache=True
-        )
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by _answer
+        query = {**params, "f": "json"}
+        resp = self._send("GET", path, params=query, label=label, cache=True)
         try:
-            data = json.loads(resp.content.decode("utf-8-sig"))
-        except ValueError:
-            msg = f"{_SOURCE} answered {label} with something other than JSON."
-            raise DgegPlantsError(msg) from None
-        if not isinstance(data, dict):
-            msg = f"{_SOURCE} answered {label} with JSON of an unexpected shape."
-            raise DgegPlantsError(msg)
-        error = data.get("error")
-        if isinstance(error, dict):
-            details = [str(d) for d in error.get("details") or []]
-            code = error.get("code")
-            raise QueryError(
-                code if isinstance(code, int) else None,
-                str(error.get("message", "")),
-                details,
-            )
-        return data
+            return _answer(resp, label)
+        except DgegPlantsError:
+            # _check refuses such an answer as it arrives, so this one is an error
+            # that an earlier version stored in the cache.
+            self.logger.debug("Cached error for %s: asking again", label)
+        resp = self._send("GET", path, params=query, label=label, cache=False)
+        return _answer(resp, label)
 
     def _layer(self, layer: Layer) -> dict[str, Any]:
         """Read a layer's description once.

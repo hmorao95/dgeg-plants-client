@@ -530,6 +530,41 @@ def test_cache(tmp_path):
     assert len(sent()) == 1
 
 
+_FAULT = {"error": {"code": 500, "message": "Error performing query operation"}}
+
+
+@pytest.mark.parametrize("fault", [_FAULT, "", "not json", "[1, 2]"])
+@responses.activate
+def test_errors_are_not_cached(tmp_path, fault):
+    """An error sent with HTTP 200 is not kept: the next call asks the server."""
+    add_query(fault)
+    add_query({"count": 5})
+    with DgegPlantsClient(cache_dir=tmp_path) as client:
+        with pytest.raises(DgegPlantsError):
+            client.count("wind")
+        assert [client.count("wind"), client.count("wind")] == [5, 5]
+    assert len(sent()) == 2
+
+
+@responses.activate
+def test_cached_errors_are_asked_again(tmp_path, monkeypatch):
+    """An error that an earlier version kept in the cache is not repeated from it."""
+    add_query(_FAULT)
+    add_query({"count": 5})
+    with DgegPlantsClient(cache_dir=tmp_path) as client:
+        # The earlier version checked an answer only after it was stored.
+        with monkeypatch.context() as patch:
+            patch.setattr(client, "_check", lambda resp, label: None)
+            client._send(
+                "GET",
+                "CE/MapServer/0/query",
+                params={"where": "1=1", "returnCountOnly": "true", "f": "json"},
+                cache=True,
+            )
+        assert client.count("wind") == 5
+    assert len(sent()) == 2
+
+
 def test_page_size():
     """Pages stay within the smallest layer limit seen (2,000)."""
     assert PAGE_SIZE <= 2_000
