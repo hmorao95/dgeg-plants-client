@@ -76,6 +76,53 @@ _WGS84 = "4326"
 _MAX_PAGES = 1_000
 
 
+# A day in numbers with its year last. pandas takes the month first where it can:
+# 01/11/2026, 1 November as days are written in Portugal, would be 11 January.
+_YEAR_LAST = re.compile(r"(\d{1,2})[-/. ]+(\d{1,2})[-/. ]+\d")
+
+# Text that pandas takes for one day though it is none: a quarter written first
+# (3Q2024) or with a T for "trimestre" (2024-T2, read as February), an unfinished
+# date (2024-) and two days (2024-06-15/2024-06-20).
+_NOT_A_DAY = re.compile(
+    r"\d?[QT]\d?\W?\d{4}|\d{4}\W?\d?T\d?$|\d{4}\W+$|"
+    r"\d{4}\D\d{1,2}\D\d{1,2}(?![\dTZ]|$|\s+\d{1,2}:)",
+    re.IGNORECASE,
+)
+
+
+def _days_of(value: object) -> tuple[dt.date, dt.date]:
+    """Read the first and the last day of a day or a period.
+
+    Args:
+        value: A year or text (``2024``, ``2024-Q2``, ``2024-06``,
+            ``2024-06-15``); a time of day is dropped.
+
+    Returns:
+        The two days, the same for a day.
+
+    Raises:
+        ValueError: If the text is not one day or period, or is a day that can
+            be read in two ways (``01/11/2026``; ``30/11/2026`` cannot).
+    """
+    text = str(value).strip()
+    parts = _YEAR_LAST.match(text)
+    numbers = {int(n) for n in parts.groups()} if parts else {0}
+    # Two different numbers up to 12 can each be the month.
+    clear = len(numbers) == 1 or max(numbers) > 12  # ruff: ignore[magic-value-comparison] - months
+    if clear and not _NOT_A_DAY.match(text):
+        # period_end gives the day after a year, quarter or month, but a day as it
+        # is. Only the days are compared: "today" gives two instants.
+        first, after = period_start(text).date(), period_end(text).date()
+        # A year that is not in the text is a guess (24-06-15, 12:30).
+        if f"{first.year:04d}" in text or text.lower() in {"now", "today"}:
+            return first, first if after == first else after - dt.timedelta(days=1)
+    msg = (
+        f"Cannot read {text!r} as one day or period in one way only: write a day "
+        "year first, as 2024-06-15, and a quarter as 2024-Q2."
+    )
+    raise ValueError(msg)
+
+
 def _start_day(value: dt.date | str | int | None) -> dt.date | None:
     """Read a ``start`` bound.
 
@@ -87,15 +134,16 @@ def _start_day(value: dt.date | str | int | None) -> dt.date | None:
         The first day kept, or ``None``.
 
     Raises:
-        ValueError: If the text is not a period or day.
-    """  # ruff: ignore[extraneous-docstring-exception] - raised by wrapkit's period_start
+        ValueError: If the text is not a period or day, or can be read in two
+            ways.
+    """  # ruff: ignore[extraneous-docstring-exception] - raised by _days_of
     if value is None:
         return None
     if isinstance(value, dt.datetime):
         return value.date()
     if isinstance(value, dt.date):
         return value
-    return period_start(str(value)).date()
+    return _days_of(value)[0]
 
 
 def _end_day(value: dt.date | str | int | None) -> dt.date | None:
@@ -109,20 +157,16 @@ def _end_day(value: dt.date | str | int | None) -> dt.date | None:
         The last day kept, or ``None``.
 
     Raises:
-        ValueError: If the text is not a period or day.
-    """  # ruff: ignore[extraneous-docstring-exception] - raised by wrapkit's period_end
+        ValueError: If the text is not a period or day, or can be read in two
+            ways.
+    """  # ruff: ignore[extraneous-docstring-exception] - raised by _days_of
     if value is None:
         return None
     if isinstance(value, dt.datetime):
         return value.date()
     if isinstance(value, dt.date):
         return value
-    stop = period_end(str(value))
-    # period_end gives the instant after a year, quarter or month, but returns a
-    # day (or a day with a time) as it is: that day is itself the last one kept.
-    if stop == period_start(str(value)):
-        return stop.date()
-    return (stop - pd.Timedelta(days=1)).date()
+    return _days_of(value)[1]
 
 
 def _names(value: str | Sequence[str] | None) -> list[str] | None:
@@ -598,7 +642,8 @@ class DgegPlantsClient(BaseClient):
                 ``{"subtipo_instalacao": ["Mini-hidrica", "Grande hidrica"]}``.
                 Field names are those of :meth:`fields`.
             start: The first day kept (``2020``, ``2024-Q2``, ``2024-06``,
-                ``2024-06-15`` or a ``date``), on the operating licence's
+                ``2024-06-15`` or a ``date``; ``01/11/2026``, which can be
+                read in two ways, is refused), on the operating licence's
                 date (``data_exploracao``); records without one are left
                 out. Power-plant layers only.
             end: The last day kept (``2024-06-15`` keeps 15 June, whatever
@@ -619,8 +664,9 @@ class DgegPlantsClient(BaseClient):
 
         Raises:
             ValueError: For a bad argument (an unknown layer, a bound that
-                cannot be read, ``start`` after ``end``, bounds on a layer
-                without dates, a filter that is not a field name).
+                cannot be read or can be read in two ways, ``start`` after
+                ``end``, bounds on a layer without dates, a filter that is not
+                a field name, an empty list of values).
             DgegPlantsError: If a page brings no new record though more were
                 due, or the server sends more pages than any layer holds.
         """  # ruff: ignore[extraneous-docstring-exception] - raised by layer_of, the where builder and _pages

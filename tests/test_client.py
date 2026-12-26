@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 
+import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
@@ -64,6 +65,74 @@ def test_end_day_is_kept(client, end):
         "data_exploracao >= TIMESTAMP '2024-06-14 12:00:00' "
         "AND data_exploracao < TIMESTAMP '2024-06-15 12:00:00'"
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "01/11/2026",
+        "1-11-2026",
+        " 01.11.2026 18:30",
+        "01 11 2026",
+        # A year of two digits could be the day, and pandas reads these as such.
+        "24-06-15",
+        "240615",
+        "30/11/24",
+        "5/6",
+        # Quarters that pandas reads as February or as one day.
+        "2024-T2",
+        "2T2024",
+        "2Q2024",
+        # An unfinished date and two days, read as one day.
+        "2024-",
+        "2024-06-15/2024-06-20",
+        # A time without a day, read as today.
+        "12:30",
+    ],
+)
+def test_day_with_two_readings(client, text):
+    """Text that is not one day or period in one way only is refused, not guessed."""
+    for bound in ("start", "end"):
+        with pytest.raises(ValueError, match=r"one way only.*2024-06-15"):
+            client.count("wind", **{bound: text})
+
+
+@pytest.mark.parametrize(
+    ("text", "day"),
+    [
+        ("30/11/2024", dt.date(2024, 11, 30)),
+        ("30.11.2024 18:30", dt.date(2024, 11, 30)),
+        ("11/30/2024", dt.date(2024, 11, 30)),
+        ("05/05/2024", dt.date(2024, 5, 5)),
+        ("2024/06/05", dt.date(2024, 6, 5)),
+        ("2024-6-5", dt.date(2024, 6, 5)),
+        ("20240605", dt.date(2024, 6, 5)),
+        ("20240605T1830", dt.date(2024, 6, 5)),
+        ("2024-06-05 18:30+02:00", dt.date(2024, 6, 5)),
+        ("5 June 2024", dt.date(2024, 6, 5)),
+        (pd.Timestamp("2024-06-05"), dt.date(2024, 6, 5)),
+        (np.datetime64("2024-06-05", "ns"), dt.date(2024, 6, 5)),
+    ],
+)
+def test_day_with_one_reading(text, day):
+    """A day that can only be read in one way is taken, also as the last one kept."""
+    assert _start_day(text) == _end_day(text) == day
+
+
+@pytest.mark.parametrize("text", ["2024-Q2", "2024Q2"])
+def test_quarter(text):
+    """A quarter is kept whole."""
+    assert _start_day(text) == dt.date(2024, 4, 1)
+    assert _end_day(text) == dt.date(2024, 6, 30)
+
+
+@pytest.mark.parametrize("text", ["now", "today"])
+def test_end_now_keeps_today(monkeypatch, text):
+    """``now`` read at two instants is one day, not a period that ends before today."""
+    clock = iter(pd.date_range("2024-06-15 10:00", periods=4, freq="us"))
+    monkeypatch.setattr(client_module, "period_start", lambda text: next(clock))
+    monkeypatch.setattr(client_module, "period_end", lambda text: next(clock))
+    assert _start_day(text) == _end_day(text) == dt.date(2024, 6, 15)
 
 
 def test_helpers():
