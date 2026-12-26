@@ -371,7 +371,7 @@ class DgegPlantsClient(BaseClient):
     :meth:`layers` and their fields with :meth:`fields`.
 
     The client keeps to :data:`RATE_LIMIT`, one request a second. Answers
-    can be cached on disk (off by default) for six hours.
+    can be cached on disk (off by default) for six hours; errors are not.
 
     Example:
         >>> from dgeg_plants import DgegPlantsClient
@@ -640,7 +640,9 @@ class DgegPlantsClient(BaseClient):
             filters: Field to a value or a list of values, compared on the
                 server as written (case included): ``{"distrito": "Viseu"}``,
                 ``{"subtipo_instalacao": ["Mini-hidrica", "Grande hidrica"]}``.
-                Field names are those of :meth:`fields`.
+                The list may be a column of a frame or an array; missing
+                values in it are left out, with a warning. Field names are
+                those of :meth:`fields`.
             start: The first day kept (``2020``, ``2024-Q2``, ``2024-06``,
                 ``2024-06-15`` or a ``date``; ``01/11/2026``, which can be
                 read in two ways, is refused), on the operating licence's

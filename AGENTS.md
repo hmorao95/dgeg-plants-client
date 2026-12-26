@@ -135,7 +135,7 @@ of the plant layers, geometry in WGS 84, the dados.gov.pt records).
   502, 503 and 504 are retried with backoff.
 - **Refused queries** come back with HTTP 200 and `{"error": {"code": 400,
   "extendedCode": ..., "message": "Unable to complete operation.",
-  "details": []}}` (a malformed `where`, for example); `_get` raises
+  "details": []}}` (a malformed `where`, for example); `_check` raises
   `QueryError`.
 - `BlockedError` is raised for an HTML answer; none was seen. Never add code
   that tries to get past a block. The client sends only the requests a user
@@ -153,7 +153,10 @@ of the plant layers, geometry in WGS 84, the dados.gov.pt records).
 - **Server:** ArcGIS 11.3. Each service of the `Visualizadores` folder has
   one layer, `0`. `maxRecordCount` is 2,000 to 5,000 by layer
   (`PAGE_SIZE` = 2,000); pagination, statistics, `orderByFields` and
-  standardized SQL are supported.
+  standardized SQL are supported. An answer cut by `resultRecordCount` carries
+  `exceededTransferLimit: true`.
+- **Field names** are accepted in any case and come back in lower case, in
+  `fields` and in every record (wind layer, 25 December 2026).
 - **Plant layers** (`CE` wind 2,886 rows, `CS` solar 751, `CH` hydro 189,
   `CT` thermal 17, `CC` cogeneration 24): `objectid`, `processo`
   (integer), `nome`, `subparque` (CE, CS), `proprietario`,
@@ -187,7 +190,11 @@ of the plant layers, geometry in WGS 84, the dados.gov.pt records).
   midnight in UTC (23:00 the day before in summer, 00:00 in winter; a 1900
   date carries Lisbon's old mean-time offset). `_days` adds twelve hours
   and keeps the day. `where_clause` selects days with `TIMESTAMP` literals
-  at noon UTC, which every stored day falls between.
+  at noon UTC, which every stored day falls between. A grouped count gives a
+  summer day as 00:00 in UTC, not 23:00 the day before; `_days` reads both. The
+  server reads literals in London time, so `data_exploracao = DATE '2016-08-19'`,
+  or the same day as a `TIMESTAMP`, finds the blocks stored at 23:00 on the 18th
+  (25 December 2026).
 - **Where clauses:** string equality is case-sensitive (`distrito =
   'viana do castelo'` finds nothing); `LIKE`, `UPPER`, `IN (...)`,
   `DATE` and `TIMESTAMP` literals work.
@@ -204,33 +211,42 @@ of the plant layers, geometry in WGS 84, the dados.gov.pt records).
   `as_polars` so callers get `pd.DataFrame` or `pl.DataFrame`.
 - **Exceptions**: assign the message to a `msg` variable, then `raise` (ruff
   `EM`). Package errors derive from `DgegPlantsError`; bad arguments (an
-  unknown layer, a filter key that is not a field name, a bound that cannot
-  be read, a reversed range, bounds on a layer without dates) are
-  `ValueError`.
-- **HTTP**: every request goes through `DgegPlantsClient._get`, which hands
-  it to `BaseClient._send` with `cache=True` (cache lookup, retries, the
-  throttle), adds `f=json`, decodes the JSON and raises `QueryError` for an
-  ArcGIS error object. `_check` maps a web page or an error status to the
-  package's errors. The User-Agent is `BaseClient`'s (`distribution =
-  "dgeg-plants-client"` and its installed version), sent even through a
-  caller's session (`force_user_agent`). Do not name a method `_url`:
+  unknown layer, a filter key that is not a field name, an empty list of values
+  or fields, a bound that cannot be read or can be read in two ways, a reversed
+  range, bounds on a layer without dates) are `ValueError`.
+- **HTTP**: every request goes through `DgegPlantsClient._get`, which adds
+  `f=json`, hands it to `BaseClient._send` with `cache=True` (cache lookup,
+  retries, the throttle) and decodes the JSON (`_answer`). `_check` maps a web
+  page, an error status, an ArcGIS error object (`QueryError`) and anything but
+  a JSON object to the package's errors before the answer is cached; an error
+  found in an older cache is asked again. The User-Agent is `BaseClient`'s
+  (`distribution = "dgeg-plants-client"` and its installed version), sent even
+  through a caller's session (`force_user_agent`). Do not name a method `_url`:
   `BaseClient` has one.
 - **Queries**: filters become `field = 'value'` or `field IN (...)` through
-  `sql_text`, which doubles quotes; filter keys must be plain names. `where` is
-  the caller's own SQL, added in parentheses. The command line's `--filters`
-  values are text: `_typed_filters` turns those of the layer's number fields
-  into numbers, by the field's type, never by the value alone. Records are
-  paged by `PAGE_SIZE` in object-id order until a short page without
-  `exceededTransferLimit`.
-- **Types**: `_typed` types each column by the answer's field definitions
-  (integers `Int64`, decimals `float64`, dates as days, text trimmed and
-  empty text missing). `positions=True` adds `latitude` and `longitude`
+  `sql_text`, which doubles quotes and takes NumPy's and pandas' values; filter
+  keys must be plain names. Any iterable but a dict or a table is a list of
+  values; missing ones are left out with a warning. `where` is the caller's own
+  SQL, added in parentheses. The command line's `--filters` values are text:
+  `_typed_filters` turns those of the layer's number fields into numbers, by the
+  field's type, never by the value alone. Records are paged by `PAGE_SIZE` in
+  object-id order until a short page without `exceededTransferLimit` (`_pages`).
+  The object id is always asked for, and left out of the frame unless the caller
+  chose it: a page without a new one is an error, unless it is the empty page
+  after the last record.
+- **Types**: `_typed` types each column of records and grouped counts by the
+  answer's field definitions (integers `Int64`, decimals `float64`, dates as
+  days, text trimmed and empty text missing). `_grouped` matches the group
+  fields to the answer's names without regard to case and adds up groups that
+  are equal once trimmed. `positions=True` adds `latitude` and `longitude`
   (`_centre`: the point or the centre of the extent). Keep the server's
   field names, order and codes; do not translate or decode them, and do
   not collapse rows.
 - **Bounds**: `start` and `end` take days, years or periods (wrapkit's
   `period_start` and `period_end`; `period_end` returns a day as it is, so
-  `_end_day` keeps that day) and select on `Layer.date_field`.
+  `_days_of` keeps that day) and select on `Layer.date_field`. `_days_of` refuses
+  a day with two readings (`01/11/2026`) and text that pandas misreads
+  (`24-06-15`, `2024-T2`, `2Q2024`).
 - **Cache**: off by default (`cache_dir=None`). A caller opts in with a folder
   or wrapkit's `DEFAULT_CACHE_DIR` (`~/.cache/dgeg_plants`); six-hour TTL. Keep
   the default off.

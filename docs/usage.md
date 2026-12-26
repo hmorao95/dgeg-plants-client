@@ -39,12 +39,17 @@ Text is compared on the server as written, case and accents included
 or `UPPER` for looser matches (`"UPPER(proprietario) LIKE '%ENERGIA%'"`).
 Give a number field a number (`{"processo": 1234}`): the server refuses quoted
 text there. The command line does it for you (`--filters "processo=1234"`).
+The values can come from a frame: a number or a day read from it, or a whole
+column or array (`{"processo": viseu["processo"]}`). Missing values in a list are
+left out, with a warning; `where="processo IS NULL"` selects the records without
+a value. An empty list is an error.
 
 **`start` and `end`** take a day (`"2024-06-15"`, a `date`), a year (`2024`) or
 a period (`"2024"`, `"2024-Q2"`, `"2024-06"`); a day given as `end` is the last
-one kept, and a period is kept whole. They select on the operating licence's
-date (`data_exploracao`) and leave out records without one. Only the
-power-plant layers have it; the other three refuse bounds.
+one kept, and a period is kept whole. Write a day year first: `"01/11/2026"`
+can be read in two ways and is refused, while `"30/11/2026"` is taken. The bounds
+select on the operating licence's date (`data_exploracao`) and leave out records
+without one. Only the power-plant layers have it; the other three refuse bounds.
 
 ## Output
 
@@ -61,7 +66,10 @@ with the server's names:
   84: the point, or the centre of the outline of a block. The `biogas` and `cng_stations` layers also carry their own
   coordinates as fields.
 
-`counts` returns one row per group: the group fields and `records`.
+`counts` returns one row per group: the group fields and `records`. The group
+fields have the server's names, in lower case however you typed them, and the
+types above. Records without a value are one group, with the value missing, and
+groups that differ only in outer spaces are added up.
 
 **Adding up capacity.** On 19 December 2026 the power-plant layers held one
 row per block, not per plant. A wind farm's blocks share its `processo`
@@ -108,7 +116,8 @@ to open the data in Excel, write `.xlsx`, where text stays text.
 
 Answers can be kept on disk for six hours:
 `DgegPlantsClient(cache_dir="cache")`, or wrapkit's `DEFAULT_CACHE_DIR` for
-`~/.cache/dgeg_plants`. The cache is off by default.
+`~/.cache/dgeg_plants`. The cache is off by default. An error that the server
+sends is never kept.
 
 ## Request limits
 
@@ -154,9 +163,11 @@ WARNING). The command line prints warnings to stderr by default; set
   (`status_code`, `url`, `detail`).
 - `BlockedError`: the server answered with a web page instead of data.
 - `DgegPlantsError`: the base class, also raised for an answer that is not
-  the expected JSON.
+  the expected JSON, for grouped counts without the field asked for, and for a
+  page of records that brings none that is new though more were due.
 - `ValueError`: a bad argument (an unknown layer, a filter key that is not
-  a field name, a bound that cannot be read, `start` after `end`, bounds on
-  a layer without dates).
+  a field name, an empty list of values or fields, a bound that cannot be read
+  or can be read in two ways, `start` after `end`, bounds on a layer without
+  dates).
 
 The command line prints these as one line and exits with status 1.
