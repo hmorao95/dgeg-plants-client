@@ -29,6 +29,7 @@ Examples:
 
 from __future__ import annotations
 
+import inspect
 import io
 import re
 import sys
@@ -62,6 +63,9 @@ _NUMERIC = ("OID", "Integer", "SmallInteger", "Double", "Single")
 
 # A number as typed in ``--filters``: ``4``, ``-4``, ``2.5``.
 _NUMBER = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?")
+
+# What Fire takes for an option: ``--end``, ``-e``; not ``-4``.
+_OPTION = re.compile(r"--|-[A-Za-z]")
 
 
 def _filters(value: Any) -> dict[str, object] | None:
@@ -334,7 +338,6 @@ class DgegPlantsCLI:
         where: str | None = None,
         fields: str | None = None,
         positions: bool = False,
-        **unknown: Any,
     ) -> str:
         """Write records to a file (``dgeg-plants to-file PATH LAYER``).
 
@@ -350,18 +353,10 @@ class DgegPlantsCLI:
             where: See ``records``.
             fields: See ``records``.
             positions: See ``records``.
-            **unknown: Not used; any other option is refused.
 
         Returns:
             A status line with the number of records written.
-
-        Raises:
-            ValueError: If an option does not exist. Fire would say so only
-                after the file is written.
         """
-        if unknown:
-            msg = f"to-file has no option --{', --'.join(unknown)}."
-            raise ValueError(msg)
         with self._client() as client:
             rows = client.to_file(
                 output,
@@ -397,6 +392,40 @@ set_parse_fns(
 )
 
 
+def _checked(args: list[str]) -> list[str]:
+    """Refuse an option that ``to-file`` does not have, before it writes.
+
+    Fire says so only after the command has run: by then ``--strat 2024`` would
+    have written the records of every year. The other commands are left to Fire.
+
+    Args:
+        args: The arguments, without the program name.
+
+    Returns:
+        The arguments; those that show the help of ``to-file`` if it is asked for
+        anywhere, since Fire would show it only after writing the file.
+
+    Raises:
+        SystemExit: If the option is unknown; Python prints the message to stderr
+            and exits with code 1.
+    """
+    own = args[: args.index("--")] if "--" in args else args
+    if not {"to-file", "to_file"} & set(own):
+        return args
+    if {"--help", "-h"} & set(own):
+        return ["to-file", "--help"]
+    commands = (DgegPlantsCLI, DgegPlantsCLI.to_file)
+    known = {name for c in commands for name in inspect.signature(c).parameters}
+    known.discard("self")
+    # Fire also takes a first letter (-e for --end) and --nopositions.
+    known |= {name[0] for name in known} | {f"no{name}" for name in _BOOL_FLAGS}
+    for option in (arg.partition("=")[0] for arg in own if _OPTION.match(arg)):
+        if option.lstrip("-").replace("-", "_") not in known:
+            msg = f"Error: to-file has no option {option}."
+            raise SystemExit(msg)
+    return args
+
+
 def main(argv: list[str] | None = None) -> Any:
     """Entry point for the ``dgeg-plants`` console script.
 
@@ -410,7 +439,8 @@ def main(argv: list[str] | None = None) -> Any:
     Raises:
         SystemExit: With code 1 after printing a concise message for an expected
             error (a server failure or refusal, network failure, invalid
-            arguments, an output path that cannot be written).
+            arguments, an output path that cannot be written) or for an option
+            that ``to-file`` does not have.
     """  # ruff: ignore[extraneous-docstring-exception] - raised by wrapkit's run
     return run(
         DgegPlantsCLI,
@@ -423,7 +453,7 @@ def main(argv: list[str] | None = None) -> Any:
             requests.RequestException,
             OSError,
         ),
-        argv=argv,
+        argv=_checked(list(sys.argv[1:] if argv is None else argv)),
         bool_flags=_BOOL_FLAGS,
     )
 
