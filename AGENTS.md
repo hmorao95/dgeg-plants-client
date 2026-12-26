@@ -34,6 +34,8 @@ Layout:
     command's value for callers and tests; `cli`, the console-script entry
     point (`dgeg_plants.cli:cli`), which returns `None` so a successful
     command exits 0 and switches redirected stdout/stderr to UTF-8).
+    `_checked` refuses an option that `to-file` does not have before the file is
+    written; Fire would do so only afterwards.
   - `__main__.py`: only runs `cli()`, for `python -m dgeg_plants`.
   - `__init__.py`: re-exports the public API and defines `__version__`;
     `py.typed` marks the package typed.
@@ -154,7 +156,8 @@ of the plant layers, geometry in WGS 84, the dados.gov.pt records).
   one layer, `0`. `maxRecordCount` is 2,000 to 5,000 by layer
   (`PAGE_SIZE` = 2,000); pagination, statistics, `orderByFields` and
   standardized SQL are supported. An answer cut by `resultRecordCount` carries
-  `exceededTransferLimit: true`.
+  `exceededTransferLimit: true`; a page that holds just the records left does not,
+  nor does the empty page after it (hydro layer, 26 December 2026).
 - **Field names** are accepted in any case and come back in lower case, in
   `fields` and in every record (wind layer, 25 December 2026).
 - **Plant layers** (`CE` wind 2,886 rows, `CS` solar 751, `CH` hydro 189,
@@ -194,7 +197,9 @@ of the plant layers, geometry in WGS 84, the dados.gov.pt records).
   summer day as 00:00 in UTC, not 23:00 the day before; `_days` reads both. The
   server reads literals in London time, so `data_exploracao = DATE '2016-08-19'`,
   or the same day as a `TIMESTAMP`, finds the blocks stored at 23:00 on the 18th
-  (25 December 2026).
+  (25 December 2026). In the winters of 1992 to 1996 Lisbon was an hour ahead of
+  London; a day of them is stored as London's midnight (30 November 1994 at 00:00
+  in UTC), so that filter finds it too (26 December 2026).
 - **Where clauses:** string equality is case-sensitive (`distrito =
   'viana do castelo'` finds nothing); `LIKE`, `UPPER`, `IN (...)`,
   `DATE` and `TIMESTAMP` literals work.
@@ -238,7 +243,8 @@ of the plant layers, geometry in WGS 84, the dados.gov.pt records).
   answer's field definitions (integers `Int64`, decimals `float64`, dates as
   days, text trimmed and empty text missing). `_grouped` matches the group
   fields to the answer's names without regard to case and adds up groups that
-  are equal once trimmed. `positions=True` adds `latitude` and `longitude`
+  are equal once trimmed; `counts` refuses an answer marked as cut.
+  `positions=True` adds `latitude` and `longitude`
   (`_centre`: the point or the centre of the extent). Keep the server's
   field names, order and codes; do not translate or decode them, and do
   not collapse rows.

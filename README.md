@@ -238,8 +238,9 @@ WARNING). The command line prints warnings to stderr by default; set
   (`status_code`, `url`, `detail`).
 - `BlockedError`: the server answered with a web page instead of data.
 - `DgegPlantsError`: the base class, also raised for an answer that is not
-  the expected JSON, for grouped counts without the field asked for, and for a
-  page of records that brings none that is new though more were due.
+  the expected JSON, for grouped counts that the server cut at its limit or sent
+  without the field asked for, and for a page of records that brings none that is
+  new though more were due.
 - `ValueError`: a bad argument (an unknown layer, a filter key that is not
   a field name, an empty list of values or fields, a bound that cannot be read
   or can be read in two ways, `start` after `end`, bounds on a layer without

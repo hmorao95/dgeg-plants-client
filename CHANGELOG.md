@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of days. Group columns are now typed as in `records`: days, whole
   numbers, trimmed text. The records without a date stay one group, with a
   missing day, and groups that differ only in outer spaces are added up.
+- `counts` did not look at the server's mark for an answer cut at its limit. Such
+  an answer is now an error. No layer is large enough for it today.
 - With a cache folder, an error that the server sends with HTTP 200 was kept, so
   the same call repeated it for six hours. Errors are no longer cached, and one
   already in the cache is not used: the server is asked again.
@@ -70,7 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `distrito=a|b`.
 - `to-file` with a misspelt option (`--strat 2024`) wrote the file without it and
   only then said that the option does not exist. It now says so before any
-  request.
+  request. With `--help` after the path and the layer it also wrote the file; it
+  now only shows its help.
 - The command line printed an empty line after its CSV.
 - With pandas 2.2, a date column with missing values stopped `records` with a
   `FloatingPointError` in some runs.
@@ -91,9 +94,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   day they were fetched on.
 - Records and counts fetched with a full day written as text for `end`
   (`"2024-06-15"`): they miss that day, as said above.
-- Records in which an `objectid` comes twice, or a file with exactly 2,000 rows (or
-  4,000...) where `count` with the same filters gives more: a page came twice or
-  was empty.
+- Records of `wind`, the only layer of more than one page, in which an `objectid`
+  comes twice, or with exactly 2,000 or 4,000 rows where `count` with the same
+  filters gives another number: a page came twice or was empty.
 
 Date columns of `counts` with numbers such as `1471564800000` need no new request:
 `(pd.to_datetime(column, unit="ms") + pd.Timedelta(hours=12)).dt.floor("D")` gives
