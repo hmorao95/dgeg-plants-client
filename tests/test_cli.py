@@ -162,6 +162,18 @@ def test_to_file(tmp_path):
 
 
 @responses.activate
+def test_unknown_option_writes_no_file(tmp_path, capsys):
+    """A misspelt option is refused before the records are fetched and written."""
+    path = tmp_path / "wind.csv"
+    with pytest.raises(SystemExit) as info:
+        main(["to-file", str(path), "wind", "--strat", "2024", "--log-level", "info"])
+    assert info.value.code == 1
+    assert "no option --strat" in capsys.readouterr().err
+    assert not path.exists()
+    assert not responses.calls
+
+
+@responses.activate
 def test_cache_flags(tmp_path):
     """--cache-dir caches answers; --no-cache turns it off again."""
     add_query({"count": 1})

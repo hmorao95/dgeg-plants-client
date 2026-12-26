@@ -334,6 +334,7 @@ class DgegPlantsCLI:
         where: str | None = None,
         fields: str | None = None,
         positions: bool = False,
+        **unknown: Any,
     ) -> str:
         """Write records to a file (``dgeg-plants to-file PATH LAYER``).
 
@@ -349,10 +350,18 @@ class DgegPlantsCLI:
             where: See ``records``.
             fields: See ``records``.
             positions: See ``records``.
+            **unknown: Not used; any other option is refused.
 
         Returns:
             A status line with the number of records written.
+
+        Raises:
+            ValueError: If an option does not exist. Fire would say so only
+                after the file is written.
         """
+        if unknown:
+            msg = f"to-file has no option --{', --'.join(unknown)}."
+            raise ValueError(msg)
         with self._client() as client:
             rows = client.to_file(
                 output,
