@@ -36,6 +36,20 @@ def test_filters_parsing():
         _filters("distrito")
 
 
+@pytest.mark.parametrize(
+    "filters",
+    [
+        "distrito=Viseu;distrito=Guarda",
+        "distrito=Viseu; DISTRITO =Guarda",
+        "distrito=Viseu;distrito=Viseu",
+    ],
+)
+def test_field_given_twice(filters):
+    """A field given twice is refused: only its last value would be used."""
+    with pytest.raises(ValueError, match=r"twice.*=a\|b"):
+        _filters(filters)
+
+
 def test_layers():
     """``layers`` prints the layer list without a request."""
     out = main(["layers"])
